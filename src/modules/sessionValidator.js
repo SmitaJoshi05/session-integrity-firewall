@@ -25,7 +25,6 @@ async function validateSession(req, res, next) {
     return next()
   }
 
-  sif.userId = decoded.userId
 
   try {
     // --- 3. Look up the active session by token hash ---
@@ -33,9 +32,10 @@ async function validateSession(req, res, next) {
       `SELECT *
        FROM active_sessions
        WHERE token_hash = $1
+         AND user_id = $2
          AND status = 'active'
        LIMIT 1`,
-      [sif.tokenHash]
+      [sif.tokenHash, decoded.userId]
     )
 
     // Session not found in DB (logged out, expired, or never existed)
@@ -46,8 +46,8 @@ async function validateSession(req, res, next) {
     }
 
     const session    = sessionRes.rows[0]
+    sif.userId      = decoded.userId
     sif.sessionId   = session.session_id
-    sif.sessionData = session
 
     // --- 4. Compare stored hashes vs current request hashes ---
     // This is the core SIF detection logic.
@@ -88,7 +88,7 @@ async function validateSession(req, res, next) {
     }
 
   } catch (err) {
-    console.error('[sessionValidator] DB error:', err.message)
+    console.error('[sessionValidator] DB error:', err.code || err.name || 'Error')
     sif.valid  = false
     sif.reason = 'db_error'
   }

@@ -1,18 +1,8 @@
-// src/modules/decisionEngine.js
 function makeDecision(req, res, next) {
-    if (!req.sif) return next();
-
-    const { riskLevel } = req.sif;
-    let decision = 'allow';
-
-    if (riskLevel === 'critical') {
-        decision = 'block';
-    } else if (riskLevel === 'high') {
-        decision = 'challenge'; // e.g., trigger MFA or re-login
-    }
-
-    req.sif.decision = decision;
-    next();
+  if (!req.sif) return next()
+  const { valid, reason, riskLevel } = req.sif
+  req.sif.decision = valid === true && reason === 'ok' && riskLevel === 'low'
+    ? 'allow' : riskLevel === 'high' ? 'challenge' : 'block'
+  next()
 }
-
-module.exports = { makeDecision };
+module.exports = { makeDecision }

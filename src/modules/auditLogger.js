@@ -19,7 +19,7 @@ async function logEvent(req, res, next) {
                 'api_access',
                 riskScore || 0,
                 riskLevel || 'low',
-                decision || 'allow',
+                decision || 'block',
                 ipHash || null,
                 uaHash || null
             ]
@@ -27,7 +27,7 @@ async function logEvent(req, res, next) {
     } catch (err) {
         // We log the error but DO NOT crash the app. 
         // We still want the enforcement layer to run.
-        console.error('[auditLogger] DB error:', err.message);
+        console.error('[auditLogger] DB error:', err.code || err.name || 'Error');
     }
 
     next();

@@ -5,13 +5,16 @@ require('dotenv').config({ path: './config/.env' })
 
 const express = require('express')
 const app     = express()
+const { parseTrustProxy } = require('./utils/trustProxy')
+const { getJwtConfig } = require('./utils/jwt')
+getJwtConfig() // Fail at startup for missing or invalid JWT configuration.
+app.disable('x-powered-by')
 
 // --- Core middleware ---
-app.use(express.json())
+app.use(express.json({ limit: '16kb' }))
 
-// CRITICAL: trust proxy so req.ip returns the real client IP, not the proxy IP.
-// Without this, all IP hashes will be wrong and validation will always fail.
-app.set('trust proxy', true)
+// Only trust a deployment-specific proxy allowlist.
+app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY))
 
 // ─────────────────────────────────────────────
 // IMPORTS - ALL MODULES (A, B, C)
@@ -52,7 +55,7 @@ app.get('/health', sifPipeline, (req, res) => {
   res.status(200).json({
     status: 'SIF is running securely',
     time:   new Date().toISOString(),
-    sifData: req.sif // This will return the whole SIF object so you can see it working!
+    sifData: { riskScore: req.sif.riskScore, riskLevel: req.sif.riskLevel, decision: req.sif.decision }
   })
 })
 
@@ -67,13 +70,17 @@ app.use((req, res) => {
 
 // 500 — unhandled error in any route/middleware
 app.use((err, req, res, next) => {
-  console.error(err.stack)
+  if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON body' })
+  if (err.type === 'entity.too.large') return res.status(413).json({ error: 'Request body too large' })
+  console.error('[app] request failed:', err.code || err.name || 'Error')
   res.status(500).json({ error: 'Something went wrong' })
 })
 
 const PORT = process.env.PORT || 3000
-app.listen(PORT, () => {
-  console.log(`SIF server running on port ${PORT}`)
-})
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`SIF server running on port ${PORT}`)
+  })
+}
 
 module.exports = app

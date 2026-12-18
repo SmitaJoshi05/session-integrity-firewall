@@ -14,13 +14,15 @@ SIF explores an additional application-layer control for detecting contextual ch
 
 ## Implemented security mechanisms
 
-- **Authentication:** User registration and email/password login; passwords are hashed using bcrypt (cost factor 10).
-- **JWT issuance and verification:** Signed bearer tokens with configurable expiry (default: one hour).
+- **Authentication:** User registration and email/password login; passwords are hashed using bcrypt (cost factor 10). Registration validates inputs and requires a minimum of 15 characters and a maximum of 72 UTF-8 bytes.
+- **JWT issuance and verification:** HS256-signed bearer tokens with pinned issuer and audience, unique JWT IDs, and configurable expiry (default: one hour).
 - **Session binding:** SHA-256 hashes of the JWT, IP address and User-Agent are persisted at login. A composite context hash is derived from IP, User-Agent and Accept-Language.
 - **Request validation:** The protected route verifies the JWT and checks the corresponding active session and context hashes.
 - **Risk evaluation:** A deterministic, reason-based score and risk level are assigned to each protected request.
 - **Access enforcement:** Requests are allowed, blocked with HTTP 403, or rejected with HTTP 401 when additional verification is indicated. The challenge response does not implement MFA.
 - **Audit logging:** Protected-request decisions are written to the `session_events` table, including risk score, risk level, action and hashed context. Logging is best effort.
+- **Session revocation:** Authenticated logout terminates only the matching token/user session.
+- **Authentication throttling:** Process-local registration and login request limits.
 - **Database layer:** Parameterized PostgreSQL queries and SQL migrations for users, active sessions and security events.
 
 ### Risk and decision policy
@@ -34,9 +36,10 @@ The current policy in [riskEngine.js](src/modules/riskEngine.js) and [decisionEn
 | `ip_mismatch` | 85 | Critical | Block | 403 |
 | `ua_mismatch`, `device_mismatch` | 65 | High | Challenge | 401 |
 | `no_token`, `invalid_token`, `session_not_found` | 100 | Critical | Block | 403 |
-| Other invalid reasons (including `db_error`) | 50 | Medium | Allow | 200 |
+| `db_error` | 100 | Critical | Block | 503 |
+| Other invalid reasons | 100 | Critical | Block | 403 |
 
-The concurrency rule exists but is ineffective with the current unique-token schema. The medium-risk fallback is fail-open; both are documented under [Known limitations](#known-limitations).
+The concurrency rule exists but is ineffective with the current unique-token schema. Unknown validation outcomes are blocked; database errors return 503.
 
 ## System architecture
 
@@ -70,7 +73,7 @@ flowchart TD
     end
 ```
 
-The public auth router also declares a logout handler, but its session-termination logic is not connected to the interceptor. It is therefore not shown as a functioning revocation flow.
+The auth router verifies the bearer token on logout and terminates the matching active session. Revocation is idempotent and does not require the original context.
 
 ### Data model
 
@@ -111,6 +114,8 @@ session-integrity-firewall/
 ├── postman/
 │   └── globals/
 │       └── workspace.globals.yaml
+├── test/
+│   └── security.test.js
 ├── src/
 │   ├── app.js
 │   ├── db/
@@ -134,7 +139,9 @@ session-integrity-firewall/
 │   │   └── protected.js
 │   └── utils/
 │       ├── hash.js
-│       └── jwt.js
+│       ├── jwt.js
+│       ├── rateLimit.js
+│       └── trustProxy.js
 ├── .gitignore
 ├── package.json
 ├── package-lock.json
@@ -183,8 +190,9 @@ DB_PORT=5432
 DB_USER=YOUR_DB_USER
 DB_PASSWORD=YOUR_DB_PASSWORD
 DB_NAME=sif_db
-JWT_SECRET=YOUR_RANDOM_JWT_SECRET
+JWT_SECRET=REPLACE_WITH_RANDOM_SECRET_AT_LEAST_32_BYTES
 JWT_EXPIRES_IN=1h
+# TRUST_PROXY=192.0.2.10
 PORT=3000
 ```
 
@@ -193,8 +201,9 @@ PORT=3000
 | `DB_HOST`, `DB_PORT` | PostgreSQL address and port. |
 | `DB_USER`, `DB_PASSWORD` | Local database authentication. |
 | `DB_NAME` | Database used by the application and migration runner. |
-| `JWT_SECRET` | Required private signing secret; use a strong, randomly generated value. |
-| `JWT_EXPIRES_IN` | JWT lifetime; defaults to `1h`. Use a duration with a unit. |
+| `JWT_SECRET` | Required private signing secret of at least 32 bytes; use a strong, randomly generated value. |
+| `JWT_EXPIRES_IN` | JWT lifetime; defaults to `1h`. Use a positive integer and unit (`s`, `m`, `h`, `d`), up to seven days. |
+| `TRUST_PROXY` | Optional comma-separated trusted proxy IP addresses/CIDRs. Defaults to direct connections (forwarded headers ignored). Only use addresses/subnets exclusively controlled by your deployment and configure the proxy to sanitize forwarded headers. |
 | `PORT` | Express listening port; defaults to `3000`. |
 
 Generate a fresh JWT signing secret locally, for example:
@@ -203,7 +212,7 @@ Generate a fresh JWT signing secret locally, for example:
 node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 ```
 
-Never commit the generated secret, database credentials or issued access tokens.
+Never commit the generated secret, database credentials or issued access tokens. Existing tokens issued before the new JWT claims were introduced must be replaced by logging in again. Existing passwords longer than 72 UTF-8 bytes require a reset before using the new login validation; no reset endpoint is implemented yet.
 
 ### 4. Initialize the schema
 
@@ -227,7 +236,7 @@ Or run directly without the watcher:
 node src/app.js
 ```
 
-Default local URL: `http://localhost:3000`. There is no `npm start` script. Use a local test environment; the application currently includes diagnostic response data.
+Default local URL: `http://localhost:3000`. There is no `npm start` script. Use a local test environment; responses expose only a sanitized risk summary.
 
 ## API reference
 
@@ -235,12 +244,12 @@ Requests to registration and login use JSON bodies. Protected requests use the `
 
 | Method | Endpoint | Request | Current behavior |
 | --- | --- | --- | --- |
-| POST | `/auth/register` | `username`, `email`, `password` | 201 with created user; 500 on errors. |
-| POST | `/auth/login` | `email`, `password` | 200 with `token` and `sessionId`; 401 for invalid credentials; 500 on errors. |
-| GET | `/health` | Bearer token | 200 for allow, 401 for challenge, 403 for block. Returns diagnostic `sifData` on allow. |
-| POST | `/auth/logout` | Intended bearer token | Currently returns 400 because the auth router does not populate `req.sif`. |
+| POST | `/auth/register` | `username`, `email`, `password` | 201 with created user; 400 for invalid inputs, 409 for duplicate details, 429 when throttled; generic 500 on other errors. |
+| POST | `/auth/login` | `email`, `password` | 200 with `token` and `sessionId`; 400 for malformed input, 401 for invalid credentials, 429 when throttled; generic 500 on other errors. |
+| GET | `/health` | Bearer token | 200 for allow, 401 for challenge, 403 for block, 503 for validation DB errors. Returns only risk score, level and decision in `sifData` on allow. |
+| POST | `/auth/logout` | Bearer token | 200 idempotent logout; 401 for missing or invalid token; 500 on database error. |
 
-Unknown routes return 404.
+Unknown routes return 404. Login allows 20 requests per source IP per 15-minute window; registration allows 10. Limits are process-local, bounded, and return 429 with Retry-After when exceeded (503 when the limiter is at capacity).
 
 ## Manual security testing with Postman
 
@@ -253,7 +262,7 @@ The repository includes Postman workspace metadata (`.postman/resources.yaml`) a
    {
      "username": "demo_user",
      "email": "demo@example.test",
-     "password": "REPLACE_WITH_LOCAL_TEST_PASSWORD"
+     "password": "replace-with-long-local-test-password"
    }
    ```
 
@@ -264,7 +273,7 @@ The repository includes Postman workspace metadata (`.postman/resources.yaml`) a
    ```json
    {
      "email": "demo@example.test",
-     "password": "REPLACE_WITH_LOCAL_TEST_PASSWORD"
+     "password": "replace-with-long-local-test-password"
    }
    ```
 
@@ -273,14 +282,14 @@ The repository includes Postman workspace metadata (`.postman/resources.yaml`) a
 
 | Scenario | Expected behavior from source |
 | --- | --- |
-| Valid token and unchanged context | 200; `reason: ok`, score 0, decision `allow`. |
+| Valid token and unchanged context | 200; score 0, decision `allow`. |
 | Missing token | 403; `no_token`, critical. |
 | Invalid or expired token | 403; `invalid_token`, critical. |
 | Valid token with changed client IP | 403; `ip_mismatch`, critical. |
 | Valid token with changed User-Agent only | 401; `ua_mismatch`, high. |
 | Valid token with changed Accept-Language only | 401; `device_mismatch`, high. |
 | Invalid login credentials | 401. |
-| Logout with a bearer token | 400; known integration defect. |
+| Logout with a bearer token | 200; subsequent use of the logged-out token returns 403. |
 
 Inspect the recorded decisions in your local database with `psql -h localhost -p 5432 -U YOUR_DB_USER -d sif_db`:
 
@@ -291,25 +300,23 @@ ORDER BY event_id DESC
 LIMIT 20;
 ```
 
-These are manual test scenarios derived from the code, not a published test-results report. The `npm test` script invokes Jest, but Jest is not declared or installed by `npm ci`, and no test suite is committed. Automated test coverage is not established.
+These are manual test scenarios derived from the code. Run `npm test` for the Node.js built-in HTTP and middleware regression tests. They use a query-level database fake; SQL migrations and real PostgreSQL integration still need separate verification.
 
 ## Known limitations
 
 The current implementation demonstrates the core middleware workflow. It is not suitable for production deployment without further security work.
 
-- **Fail-open validation:** Database errors map to medium risk, which allows requests. Validation failures should fail closed.
-- **Logout and revocation:** The logout handler depends on `req.sif.tokenHash`, but its route has no interceptor. Blocking or challenging a request does not automatically terminate the stored session.
+- **Logout and revocation:** Logout revokes the matching active session; blocking or challenging a request does not automatically terminate the stored session.
 - **Concurrency detection:** The validator checks distinct IP hashes for a token whose hash must be unique in `active_sessions`; that query cannot observe multiple context records for the same token under the current schema.
-- **Context reliability:** IP and header values can change legitimately or be imitated. Trusting every proxy via `trust proxy: true` is unsafe without a controlled proxy configuration. The composite context hash is not a cryptographic device identity.
-- **Debug exposure:** Successful health responses expose `req.sif`, including raw token/context and the database session row. Authentication error responses can also expose internal error messages.
-- **Session lifecycle:** No refresh-token flow, expiry cleanup or `last_seen` update is implemented. JWTs do not include a unique token identifier; repeated same-user logins within the same second can generate identical tokens and conflict with the unique-token constraint.
-- **Operational controls:** There is no implemented MFA challenge flow, rate limiting, IP ban mechanism, geolocation rule, alerting, HTTPS listener, tamper-evident audit storage or automated test suite. Audit insert failures are logged but do not stop enforcement.
+- **Context reliability:** IP and header values can change legitimately or be imitated. Forwarded addresses are ignored unless a deployment-specific proxy allowlist is configured. The composite context hash is not a cryptographic device identity.
+- **Session lifecycle:** No refresh-token flow, expiry cleanup or `last_seen` update is implemented.
+- **Operational controls:** There is no implemented MFA challenge flow, IP ban mechanism, geolocation rule, alerting, HTTPS listener, or tamper-evident audit storage. IP-only throttling is process-local and can be evaded by distributed clients; account-aware and shared throttling should be added for production. Duplicate registration returns a generic conflict but can still reveal account existence via its status. Audit insert failures are logged but do not stop enforcement.
 
 ## Future improvements
 
-- Fix pipeline coverage, fail-closed error handling, logout and session revocation.
-- Introduce unique token identifiers and reliable multi-session/replay monitoring; expire and clean up stale sessions.
-- Restrict trusted proxies, remove sensitive debugging output, and strengthen input validation and authentication rate limiting.
+- Expand middleware coverage and implement risk-based session revocation.
+- Introduce reliable multi-session/replay monitoring; expire and clean up stale sessions.
+- Extend authentication controls with shared/account-aware throttling, and review password reset and policy migration.
 - Implement step-up authentication, configurable risk rules and security alerts.
 - Add repeatable integration tests against PostgreSQL, export a versioned Postman collection, and make migrations safely repeatable.
 - Explore adaptive anomaly detection and integration with existing applications, as proposed in the research documentation.
