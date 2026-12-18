@@ -1,3 +1,5 @@
+-- LEGACY REFERENCE ONLY: Create the database separately and use npm run migrate.
+-- Do not execute this historical schema for new environments.
 CREATE DATABASE sif_db;
 
 -- Connect to sif_db and run the following:

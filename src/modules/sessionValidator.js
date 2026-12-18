@@ -29,11 +29,12 @@ async function validateSession(req, res, next) {
   try {
     // --- 3. Look up the active session by token hash ---
     const sessionRes = await pool.query(
-      `SELECT *
+      `SELECT session_id, ip_hash, ua_hash, device_hash
        FROM active_sessions
        WHERE token_hash = $1
          AND user_id = $2
          AND status = 'active'
+         AND expires_at > clock_timestamp()
        LIMIT 1`,
       [sif.tokenHash, decoded.userId]
     )
@@ -83,8 +84,16 @@ async function validateSession(req, res, next) {
       sif.valid  = false
       sif.reason = 'device_mismatch'
     } else {
-      sif.valid  = true
-      sif.reason = 'ok'
+      // Recheck activity/expiry when updating last_seen to prevent a revoked or
+      // expired row from becoming an allowed session during validation.
+      const touched = await pool.query(
+        `UPDATE active_sessions SET last_seen = clock_timestamp()
+         WHERE session_id = $1 AND user_id = $2 AND token_hash = $3
+           AND status = 'active' AND expires_at > clock_timestamp()`,
+        [sif.sessionId, sif.userId, sif.tokenHash]
+      )
+      sif.valid = touched.rowCount === 1
+      sif.reason = sif.valid ? 'ok' : 'session_not_found'
     }
 
   } catch (err) {

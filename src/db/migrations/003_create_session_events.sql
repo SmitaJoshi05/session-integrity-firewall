@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS session_events (
   timestamp     TIMESTAMP DEFAULT NOW()
 );
 
-CREATE INDEX idx_session_events_session_id ON session_events(session_id);
-CREATE INDEX idx_session_events_user_id    ON session_events(user_id);
-CREATE INDEX idx_session_events_timestamp  ON session_events(timestamp DESC);
-CREATE INDEX idx_session_events_risk_level ON session_events(risk_level);
+CREATE INDEX IF NOT EXISTS idx_session_events_session_id ON session_events(session_id);
+CREATE INDEX IF NOT EXISTS idx_session_events_user_id    ON session_events(user_id);
+CREATE INDEX IF NOT EXISTS idx_session_events_timestamp  ON session_events(timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_session_events_risk_level ON session_events(risk_level);

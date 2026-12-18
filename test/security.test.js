@@ -16,7 +16,7 @@ const { enforce } = require('../src/modules/enforcementLayer')
 const originalQuery = db.query
 const users = new Map(), sessions = new Map(), events = []
 const password = 'a long local test password'
-let outage = false, registrationFault = false, server, base
+let outage = false, registrationFault = false, revokeOnTouch = false, server, base
 
 // Query-level fake: tests real HTTP/middleware, not PostgreSQL SQL semantics.
 db.query = async (sql, params) => {
@@ -30,26 +30,37 @@ db.query = async (sql, params) => {
   }
   if (sql.includes('SELECT id, password FROM users')) return { rows: users.has(params[0]) ? [users.get(params[0])] : [] }
   if (sql.includes('INSERT INTO active_sessions')) {
-    const [user_id, token_hash, ip_hash, ua_hash, device_hash] = params
+    const [user_id, token_hash, ip_hash, ua_hash, device_hash, expires_at] = params
     assert.ok(!sessions.has(token_hash))
     const session_id = randomUUID()
-    sessions.set(token_hash, { session_id, user_id, token_hash, ip_hash, ua_hash, device_hash, status: 'active' })
+    sessions.set(token_hash, { session_id, user_id, token_hash, ip_hash, ua_hash, device_hash, expires_at, last_seen: null, status: 'active' })
     return { rows: [{ session_id }] }
   }
-  if (sql.includes('SELECT *') && sql.includes('active_sessions')) {
+  if (sql.includes('SELECT session_id,') && sql.includes('active_sessions')) {
     const row = sessions.get(params[0])
-    return { rows: row?.status === 'active' && row.user_id === params[1] ? [row] : [] }
+    return { rows: row?.status === 'active' && row.user_id === params[1] && row.expires_at > new Date() ? [row] : [] }
   }
   if (sql.includes('COUNT(DISTINCT')) return { rows: [{ ip_count: '1' }] }
+  if (sql.includes('SET last_seen =')) {
+    const row = sessions.get(params[2])
+    if (revokeOnTouch) { row.status = 'terminated'; revokeOnTouch = false }
+    if (row?.session_id === params[0] && row.user_id === params[1] &&
+        row.status === 'active' && row.expires_at > new Date()) {
+      row.last_seen = new Date()
+      return { rowCount: 1, rows: [] }
+    }
+    return { rowCount: 0, rows: [] }
+  }
   if (sql.includes('UPDATE active_sessions')) {
     const row = sessions.get(params[0])
-    if (row?.user_id === params[1] && row.status === 'active') row.status = 'terminated'
+    if (row?.user_id === params[1] && row.status === 'active') { row.status = 'terminated'; row.ended_at = new Date() }
     return { rows: [] }
   }
   if (sql.includes('INSERT INTO session_events')) { events.push(params); return { rows: [] } }
   throw new Error('Unexpected query')
 }
-const app = require('../src/app')
+const { createApp } = require('../src/app')
+const app = createApp()
 before(async () => {
   server = app.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -104,6 +115,7 @@ test('login issues unique tokens and stores hashed session context', async () =>
   assert.equal(a.headers.get('cache-control'),'no-store')
   token=a.data.token; token2=b.data.token
   assert.notEqual(token,token2); assert.ok(sessions.has(hashToken(token))); assert.ok(!sessions.has(token))
+  assert.equal(sessions.get(hashToken(token)).expires_at.getTime(), verifyToken(token).decoded.exp * 1000)
 })
 test('JWT validation pins claims, algorithm, expiry and unique IDs', () => {
   const a = issueToken({userId:1}), b=issueToken({userId:1})
@@ -129,6 +141,7 @@ test('matching context allows access without exposing tokens or internals', asyn
   assert.deepEqual(result.data.sifData,{riskScore:0,riskLevel:'low',decision:'allow'})
   assert.equal(result.headers.get('cache-control'),'no-store')
   assert.ok(!JSON.stringify(result.data).includes(token))
+  assert.ok(sessions.get(hashToken(token)).last_seen instanceof Date)
 })
 test('missing and invalid token cannot access protected endpoint', async () => {
   assert.equal((await request('/health')).status,403)
@@ -162,6 +175,35 @@ test('enforcement denies unknown or contradictory decisions',()=>{
     enforce({sif},res,()=>assert.fail('Unexpected allow'))
     assert.equal(status,403)
   }
+})
+test('public liveness is independent of database connectivity', async () => {
+  outage = true
+  try {
+    assert.deepEqual((await request('/live')).data, { status: 'ok' })
+    assert.equal((await request('/not-a-route')).status, 404)
+    assert.equal((await request('/health', { token })).status, 503)
+  } finally { outage = false }
+})
+test('expired database session is blocked despite still-valid JWT', async () => {
+  const row = sessions.get(hashToken(token))
+  const original = row.expires_at
+  row.expires_at = new Date(Date.now() - 1000)
+  try {
+    assert.ok(verifyToken(token).valid)
+    assert.equal((await request('/health', { token })).status, 403)
+  } finally { row.expires_at = original }
+})
+test('challenge does not update last_seen', async () => {
+  const row = sessions.get(hashToken(token))
+  const prior = row.last_seen
+  assert.equal((await request('/health', {token, headers:{'User-Agent':'changed'}})).status,401)
+  assert.equal(row.last_seen, prior)
+})
+test('session revoked between lookup and activity update is blocked', async () => {
+  const row = sessions.get(hashToken(token))
+  revokeOnTouch = true
+  try { assert.equal((await request('/health', { token })).status, 403) }
+  finally { row.status = 'active'; revokeOnTouch = false }
 })
 test('logout revokes only requested token and is idempotent',async()=>{
   assert.equal((await request('/auth/logout',{method:'POST'})).status,401)

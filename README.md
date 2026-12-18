@@ -17,13 +17,14 @@ SIF explores an additional application-layer control for detecting contextual ch
 - **Authentication:** User registration and email/password login; passwords are hashed using bcrypt (cost factor 10). Registration validates inputs and requires a minimum of 15 characters and a maximum of 72 UTF-8 bytes.
 - **JWT issuance and verification:** HS256-signed bearer tokens with pinned issuer and audience, unique JWT IDs, and configurable expiry (default: one hour).
 - **Session binding:** SHA-256 hashes of the JWT, IP address and User-Agent are persisted at login. A composite context hash is derived from IP, User-Agent and Accept-Language.
-- **Request validation:** The protected route verifies the JWT and checks the corresponding active session and context hashes.
+- **Request validation:** The protected route verifies the JWT, database expiry and corresponding active session/context hashes. A successful validation updates `last_seen` only while the session is still active and unexpired.
 - **Risk evaluation:** A deterministic, reason-based score and risk level are assigned to each protected request.
 - **Access enforcement:** Requests are allowed, blocked with HTTP 403, or rejected with HTTP 401 when additional verification is indicated. The challenge response does not implement MFA.
 - **Audit logging:** Protected-request decisions are written to the `session_events` table, including risk score, risk level, action and hashed context. Logging is best effort.
 - **Session revocation:** Authenticated logout terminates only the matching token/user session.
 - **Authentication throttling:** Process-local registration and login request limits.
-- **Database layer:** Parameterized PostgreSQL queries and SQL migrations for users, active sessions and security events.
+- **Session lifecycle:** JWT expiration is stored in the session row; a background task and manual command mark expired sessions without deleting history.
+- **Database layer:** Parameterized PostgreSQL queries, a bounded connection pool, and transactional, checksum-tracked SQL migrations.
 
 ### Risk and decision policy
 
@@ -48,6 +49,7 @@ The implemented system consists of modules within one Express process and a sing
 ```mermaid
 flowchart TD
     C["API client"] --> A["Express server"]
+    A -->|"GET /live"| LIVE["Public liveness only"]
     A -->|"POST /auth/register"| R["Register: bcrypt password hash"]
     A -->|"POST /auth/login"| L["Login: verify password and issue JWT"]
     R --> U[("users")]
@@ -57,7 +59,9 @@ flowchart TD
     B -->|"JWT and session ID"| C
     A -->|"GET /health"| I["Request interceptor"]
     I --> V["Session validator"]
-    S -.->|"Read active session"| V
+    S -.->|"Read active, unexpired session"| V
+    V -->|"Update last_seen if validated"| S
+    CLEAN["Periodic expiry cleanup"] --> S
     V --> K["Risk engine"]
     K --> D["Decision engine"]
     D --> G["Audit logger"]
@@ -65,7 +69,7 @@ flowchart TD
     G --> F{"Enforcement"}
     F -->|"Allow"| H["Protected health response: 200"]
     F -->|"Challenge"| Q["Verification required: 401"]
-    F -->|"Block"| X["Access denied: 403"]
+    F -->|"Block"| X["Access denied: 403 / DB unavailable: 503"]
     subgraph DB["PostgreSQL"]
         U
         S
@@ -80,7 +84,8 @@ The auth router verifies the bearer token on logout and terminates the matching 
 | Table | Purpose |
 | --- | --- |
 | `users` | Unique usernames and emails, bcrypt password hashes, creation timestamps. |
-| `active_sessions` | User-linked UUID sessions, unique token hash, context hashes, timestamps and status. |
+| `active_sessions` | User-linked UUID sessions, unique token hash, context hashes, timestamps (including expiry and end), status. |
+| `schema_migrations` | Applied migration filenames, checksums and timestamps. |
 | `session_events` | Session/user references when available, risk scores, decisions, context hashes and event timestamps. |
 
 ## Technology stack
@@ -103,7 +108,8 @@ session-integrity-firewall/
 ├── .postman/
 │   └── resources.yaml
 ├── config/
-│   └── .gitignore
+│   ├── .gitignore
+│   └── .env.example
 ├── Documentation/
 │   ├── Abstract.docx
 │   └── Review 1/
@@ -115,17 +121,24 @@ session-integrity-firewall/
 │   └── globals/
 │       └── workspace.globals.yaml
 ├── test/
+│   ├── architecture.test.js
+│   ├── postgres.integration.test.js
 │   └── security.test.js
 ├── src/
 │   ├── app.js
+│   ├── server.js
+│   ├── config/
+│   │   └── index.js
 │   ├── db/
 │   │   ├── connection.js
+│   │   ├── expireSessions.js
 │   │   ├── init.sql
 │   │   ├── migrate.js
 │   │   └── migrations/
 │   │       ├── 001_create_users.sql
 │   │       ├── 002_create_active_sessions.sql
-│   │       └── 003_create_session_events.sql
+│   │       ├── 003_create_session_events.sql
+│   │       └── 004_session_lifecycle.sql
 │   ├── modules/
 │   │   ├── auditLogger.js
 │   │   ├── decisionEngine.js
@@ -133,10 +146,13 @@ session-integrity-firewall/
 │   │   ├── interceptor.js
 │   │   ├── riskEngine.js
 │   │   ├── sessionBinder.js
-│   │   └── sessionValidator.js
+│   │   ├── sessionValidator.js
+│   │   └── sifPipeline.js
 │   ├── routes/
 │   │   ├── auth.js
 │   │   └── protected.js
+│   ├── services/
+│   │   └── sessionLifecycle.js
 │   └── utils/
 │       ├── hash.js
 │       ├── jwt.js
@@ -148,7 +164,7 @@ session-integrity-firewall/
 └── README.md
 ```
 
-`src/routes/protected.js` is empty; the demonstration route is defined directly in `src/app.js`. The documents in [Documentation](Documentation/) describe the broader research vision and may differ from the implemented architecture.
+The application factory in `src/app.js` mounts the auth and protected routers. The SIF pipeline is shared in `src/modules/sifPipeline.js`, and `src/server.js` owns listening, periodic expiry cleanup and graceful shutdown. The documents in [Documentation](Documentation/) describe the broader research vision and may differ from the implemented architecture.
 
 ## Getting started
 
@@ -168,7 +184,7 @@ cd session-integrity-firewall
 npm ci
 ```
 
-Run all application commands from the repository root because the configuration path is relative to the working directory.
+Run npm commands from the repository root. The configuration file is resolved relative to the project directory, independent of the current working directory; explicitly set environment variables take precedence.
 
 ### 2. Prepare PostgreSQL
 
@@ -178,11 +194,11 @@ Start PostgreSQL using your local installation. With a role that can create data
 createdb -h localhost -p 5432 -U YOUR_DB_USER sif_db
 ```
 
-Replace `YOUR_DB_USER` with your actual PostgreSQL role. If the database already exists, use a fresh database for the initial migration or confirm that its schema has not been initialized.
+Replace `YOUR_DB_USER` with your actual PostgreSQL role. If the database already exists, back it up before applying the lifecycle migration. A fresh database is recommended for first-time local setup.
 
 ### 3. Configure environment variables
 
-Create `config/.env` locally (it is ignored by Git). Use the following sample, replacing placeholders with your own local values:
+Copy the committed [configuration template](config/.env.example) to `config/.env` (ignored by Git). Replace all placeholders with your own local values:
 
 ```dotenv
 DB_HOST=localhost
@@ -190,21 +206,29 @@ DB_PORT=5432
 DB_USER=YOUR_DB_USER
 DB_PASSWORD=YOUR_DB_PASSWORD
 DB_NAME=sif_db
+DB_POOL_MAX=10
+DB_CONNECT_TIMEOUT_MS=5000
+DB_STATEMENT_TIMEOUT_MS=30000
 JWT_SECRET=REPLACE_WITH_RANDOM_SECRET_AT_LEAST_32_BYTES
 JWT_EXPIRES_IN=1h
 # TRUST_PROXY=192.0.2.10
 PORT=3000
+SESSION_CLEANUP_INTERVAL_MS=60000
 ```
 
 | Variable | Description |
 | --- | --- |
 | `DB_HOST`, `DB_PORT` | PostgreSQL address and port. |
 | `DB_USER`, `DB_PASSWORD` | Local database authentication. |
-| `DB_NAME` | Database used by the application and migration runner. |
+| `DB_NAME` | Required database used by the application and migration runner. |
+| `DB_POOL_MAX` | Maximum connection pool size (default 10). |
+| `DB_CONNECT_TIMEOUT_MS` | Connection acquisition timeout (default 5000). |
+| `DB_STATEMENT_TIMEOUT_MS` | PostgreSQL statement timeout (default 30000). |
 | `JWT_SECRET` | Required private signing secret of at least 32 bytes; use a strong, randomly generated value. |
 | `JWT_EXPIRES_IN` | JWT lifetime; defaults to `1h`. Use a positive integer and unit (`s`, `m`, `h`, `d`), up to seven days. |
 | `TRUST_PROXY` | Optional comma-separated trusted proxy IP addresses/CIDRs. Defaults to direct connections (forwarded headers ignored). Only use addresses/subnets exclusively controlled by your deployment and configure the proxy to sanitize forwarded headers. |
 | `PORT` | Express listening port; defaults to `3000`. |
+| `SESSION_CLEANUP_INTERVAL_MS` | Background expiry marking interval (default 60000). |
 
 Generate a fresh JWT signing secret locally, for example:
 
@@ -220,7 +244,9 @@ Never commit the generated secret, database credentials or issued access tokens.
 npm run migrate
 ```
 
-The migration runner applies the three SQL files in `src/db/migrations/` in filename order. Use it against a fresh database. Do not run `src/db/init.sql` as an alternative to these migrations; it is an earlier schema and does not create the required session tables. Re-running the migrations can fail because the index statements do not use `IF NOT EXISTS`.
+The migration runner uses one PostgreSQL connection and transaction, takes a transaction-scoped advisory lock, and records each applied filename and SHA-256 checksum in `schema_migrations`. Subsequent runs skip recorded files and reject missing or modified recorded migrations. Do not run `src/db/init.sql`; it is retained as historical reference.
+
+**Upgrade note:** The first tracked migration run can replay the original table/index creation scripts. Migration 004 adds lifecycle fields, widens the original `users` column limits, and terminates existing active sessions because their original JWT expiration is not recoverable from stored hashes. Users must log in again. Session and audit history is preserved. Stop the older application, back up the database, run the migration, then start the new server. This supports the original project schemas; arbitrary custom schemas are not guaranteed compatible. Do not edit a migration once recorded.
 
 ### 5. Start the application
 
@@ -230,13 +256,13 @@ For development with automatic restart:
 npm run dev
 ```
 
-Or run directly without the watcher:
+Or run without the watcher:
 
 ```bash
-node src/app.js
+npm start
 ```
 
-Default local URL: `http://localhost:3000`. There is no `npm start` script. Use a local test environment; responses expose only a sanitized risk summary.
+Default local URL: `http://localhost:3000`. The server checks the lifecycle schema at startup; migrations must be run separately. It marks expired active sessions on startup and periodically thereafter. To run the same maintenance operation manually, use `npm run sessions:expire`. Expiry enforcement does not depend on the cleanup interval. Use a local test environment; responses expose only a sanitized risk summary.
 
 ## API reference
 
@@ -244,6 +270,7 @@ Requests to registration and login use JSON bodies. Protected requests use the `
 
 | Method | Endpoint | Request | Current behavior |
 | --- | --- | --- | --- |
+| GET | `/live` | None | 200; process liveness only, not a database or authentication check. |
 | POST | `/auth/register` | `username`, `email`, `password` | 201 with created user; 400 for invalid inputs, 409 for duplicate details, 429 when throttled; generic 500 on other errors. |
 | POST | `/auth/login` | `email`, `password` | 200 with `token` and `sessionId`; 400 for malformed input, 401 for invalid credentials, 429 when throttled; generic 500 on other errors. |
 | GET | `/health` | Bearer token | 200 for allow, 401 for challenge, 403 for block, 503 for validation DB errors. Returns only risk score, level and decision in `sifData` on allow. |
@@ -300,7 +327,7 @@ ORDER BY event_id DESC
 LIMIT 20;
 ```
 
-These are manual test scenarios derived from the code. Run `npm test` for the Node.js built-in HTTP and middleware regression tests. They use a query-level database fake; SQL migrations and real PostgreSQL integration still need separate verification.
+These are manual test scenarios derived from the code. Run `npm test` for the Node.js built-in HTTP and middleware regression tests. The HTTP and migration-runner tests use a query-level database fake. A real PostgreSQL smoke test is opt-in: create a disposable database with a name ending in `_test`, configure its credentials, and run `SIF_TEST_POSTGRES=1 npm test` (PowerShell: `$env:SIF_TEST_POSTGRES="1"; npm test`). It creates and removes randomly named schemas inside the test database. This test is skipped by default; live PostgreSQL verification is still pending.
 
 ## Known limitations
 
@@ -309,16 +336,16 @@ The current implementation demonstrates the core middleware workflow. It is not 
 - **Logout and revocation:** Logout revokes the matching active session; blocking or challenging a request does not automatically terminate the stored session.
 - **Concurrency detection:** The validator checks distinct IP hashes for a token whose hash must be unique in `active_sessions`; that query cannot observe multiple context records for the same token under the current schema.
 - **Context reliability:** IP and header values can change legitimately or be imitated. Forwarded addresses are ignored unless a deployment-specific proxy allowlist is configured. The composite context hash is not a cryptographic device identity.
-- **Session lifecycle:** No refresh-token flow, expiry cleanup or `last_seen` update is implemented.
+- **Session lifecycle:** No refresh-token flow or history retention/deletion policy is implemented. Expiration marks rows without deleting them. Already-authorized in-flight operations are not cancelled by logout. Database connectivity uses local settings; production TLS and least-privilege deployment are still needed.
 - **Operational controls:** There is no implemented MFA challenge flow, IP ban mechanism, geolocation rule, alerting, HTTPS listener, or tamper-evident audit storage. IP-only throttling is process-local and can be evaded by distributed clients; account-aware and shared throttling should be added for production. Duplicate registration returns a generic conflict but can still reveal account existence via its status. Audit insert failures are logged but do not stop enforcement.
 
 ## Future improvements
 
 - Expand middleware coverage and implement risk-based session revocation.
-- Introduce reliable multi-session/replay monitoring; expire and clean up stale sessions.
+- Introduce reliable multi-session/replay monitoring and define a session/event retention policy.
 - Extend authentication controls with shared/account-aware throttling, and review password reset and policy migration.
 - Implement step-up authentication, configurable risk rules and security alerts.
-- Add repeatable integration tests against PostgreSQL, export a versioned Postman collection, and make migrations safely repeatable.
+- Run and extend PostgreSQL integration tests and export a versioned Postman collection.
 - Explore adaptive anomaly detection and integration with existing applications, as proposed in the research documentation.
 
 ## Contributors
