@@ -5,6 +5,7 @@ const { issueToken, verifyToken } = require('../utils/jwt')
 const { bindSession } = require('../modules/sessionBinder')
 const { hashToken } = require('../utils/hash')
 const { createRateLimit } = require('../utils/rateLimit')
+const { reauthenticate } = require('../services/reauthentication')
 
 // Compare against a dummy bcrypt hash for non-existent accounts to reduce
 // the timing discrepancy. It is not a user credential.
@@ -27,6 +28,7 @@ function createAuthRouter() {
   const router = express.Router()
   const loginLimit = createRateLimit({ max: 20 })
   const registerLimit = createRateLimit({ max: 10 })
+  const reauthLimit = createRateLimit({ max: 10 })
   router.use((req, res, next) => {
     res.set('Cache-Control', 'no-store')
     next()
@@ -65,6 +67,21 @@ function createAuthRouter() {
       const token = issueToken({ userId: user.id })
       const sessionId = await bindSession(user.id, token, req)
       return res.json({ message: 'Login successful', token, sessionId })
+    } catch (err) {
+      return errorResponse(res, err)
+    }
+  })
+
+  // Password step-up rotates the token and binds the replacement to this context.
+  router.post('/reauthenticate', reauthLimit, async (req, res) => {
+    const match = /^Bearer ([^\s]+)$/i.exec(req.get('authorization') || '')
+    const { password } = req.body || {}
+    if (!match) return res.status(401).json({ error: 'Verification failed' })
+    if (!validPassword(password)) return res.status(400).json({ error: 'Provide a valid password' })
+    try {
+      const result = await reauthenticate(match[1], password, req)
+      if (!result) return res.status(401).json({ error: 'Verification failed' })
+      return res.json({ message: 'Session verified', ...result })
     } catch (err) {
       return errorResponse(res, err)
     }

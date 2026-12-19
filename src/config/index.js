@@ -37,8 +37,20 @@ function getJwtConfig() {
   return { secret, expiresIn }
 }
 
+function getRiskConfig() {
+  return {
+    ipWeight: integer('SIF_RISK_IP_WEIGHT', 55, 1, 100),
+    uaWeight: integer('SIF_RISK_UA_WEIGHT', 45, 1, 100),
+    deviceWeight: integer('SIF_RISK_DEVICE_WEIGHT', 45, 1, 100),
+    recentContextWeight: integer('SIF_RISK_RECENT_CONTEXT_WEIGHT', 95, 1, 100),
+    blockThreshold: integer('SIF_RISK_BLOCK_THRESHOLD', 90, 1, 100),
+    contextWindowSeconds: integer('SIF_CONTEXT_WINDOW_SECONDS', 120, 1, 3600)
+  }
+}
+
 function getAppConfig() {
   getJwtConfig()
+  getRiskConfig()
   return {
     port: integer('PORT', 3000, 1, 65535),
     trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
@@ -60,4 +72,4 @@ function getDatabaseConfig() {
   }
 }
 
-module.exports = { getJwtConfig, getAppConfig, getDatabaseConfig }
+module.exports = { getJwtConfig, getAppConfig, getDatabaseConfig, getRiskConfig }

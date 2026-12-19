@@ -8,7 +8,8 @@ async function start() {
   const app = createApp()
   // Check the required lifecycle schema without modifying it at startup.
   // Migrations are an explicit deployment step.
-  await db.query('SELECT expires_at, ended_at FROM active_sessions LIMIT 0')
+  await db.query('SELECT expires_at, ended_at, observed_ip_hash, observed_at FROM active_sessions LIMIT 0')
+  await db.query('SELECT event_id, severity FROM security_alerts LIMIT 0')
   const server = app.listen(config.port)
   await new Promise((resolve, reject) => {
     server.once('listening', resolve)

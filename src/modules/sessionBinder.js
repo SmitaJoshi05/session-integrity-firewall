@@ -16,7 +16,7 @@ const { verifyToken } = require('../utils/jwt')
  * @param {object} req      - the Express request object (for IP, UA headers)
  * @returns {string}        - the new session_id (UUID) from the DB
  */
-async function bindSession(userId, token, req) {
+async function bindSession(userId, token, req, database = pool) {
   const ip         = req.ip || req.connection?.remoteAddress || 'unknown'
   const ua         = req.headers['user-agent']      || 'unknown'
   const acceptLang = req.headers['accept-language'] || ''
@@ -30,7 +30,7 @@ async function bindSession(userId, token, req) {
   const uaHash     = hashValue(ua)
   const deviceHash = buildDeviceHash(ip, ua, acceptLang)
 
-  const result = await pool.query(
+  const result = await database.query(
     `INSERT INTO active_sessions
        (user_id, token_hash, ip_hash, ua_hash, device_hash, status, expires_at)
      VALUES ($1, $2, $3, $4, $5, 'active', $6)

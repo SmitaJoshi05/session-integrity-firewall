@@ -21,8 +21,6 @@ function interceptRequest(req, res, next) {
   // Fields marked "set by sessionValidator" will be filled in the next middleware.
   req.sif = {
     // Raw values (never stored in DB — only used for hashing)
-    rawIp:    ip,
-    rawUa:    ua,
     rawToken: rawToken,
 
     // Hashed fingerprints (used for DB comparison)
@@ -37,7 +35,7 @@ function interceptRequest(req, res, next) {
     ipMatch:     null,   // true if current IP hash === stored IP hash
     uaMatch:     null,   // true if current UA hash === stored UA hash
     deviceMatch: null,   // true if device hash matches
-    concurrent:  false,  // true if same token used from 2+ IPs simultaneously
+    concurrent:  false,  // true if same token observed from different IPs within configured window
     valid:       false,  // final validity verdict
     reason:      'not_checked' // explanation string for Person B's risk engine
   }

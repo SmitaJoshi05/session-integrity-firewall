@@ -7,6 +7,12 @@ const { Client } = require('pg')
 const { getDatabaseConfig } = require('../src/config')
 const { readMigrations, runMigrations } = require('../src/db/migrate')
 const { expireSessions } = require('../src/services/sessionLifecycle')
+const { recordEvent } = require('../src/modules/auditLogger')
+const { issueToken } = require('../src/utils/jwt')
+const { bindSession } = require('../src/modules/sessionBinder')
+const { validateSession } = require('../src/modules/sessionValidator')
+const { interceptRequest } = require('../src/modules/interceptor')
+const connection = require('../src/db/connection')
 
 test('PostgreSQL: fresh and legacy schemas migrate, retain history and expire sessions', {
   skip: process.env.SIF_TEST_POSTGRES !== '1'
@@ -32,7 +38,7 @@ test('PostgreSQL: fresh and legacy schemas migrate, retain history and expire se
             [user.id])).rows[0].session_id
           await client.query("INSERT INTO session_events(session_id,event_type,action_taken) VALUES ($1,'legacy','allow')", [legacyId])
         }
-        assert.equal((await runMigrations(db)).length, 4)
+        assert.equal((await runMigrations(db)).length, 5)
         assert.deepEqual(await runMigrations(db), [])
         if (legacy) {
           assert.equal((await client.query('SELECT status FROM active_sessions WHERE session_id = $1', [legacyId])).rows[0].status, 'terminated')
@@ -49,6 +55,39 @@ test('PostgreSQL: fresh and legacy schemas migrate, retain history and expire se
         assert.equal(expiredRow.status, 'expired')
         assert.ok(expiredRow.ended_at)
         assert.equal((await client.query('SELECT status FROM active_sessions WHERE session_id=$1', [live])).rows[0].status, 'active')
+        // Exercise the actual validation/update SQL and event/alert CTE.
+        const oldConnect = connection.connect
+        const oldSecret = process.env.JWT_SECRET
+        process.env.JWT_SECRET = randomBytes(32).toString('hex')
+        connection.connect = db.connect
+        try {
+          const token = issueToken({userId:user.id})
+          const request = ip => ({ip, headers:{authorization:'Bearer '+token,'user-agent':'Integration-Test'}})
+          const bound = await bindSession(user.id, token, request('198.51.100.1'), db)
+          const check = async ip => {
+            const req = request(ip)
+            interceptRequest(req, {}, () => {})
+            await validateSession(req, {}, () => {})
+            return req.sif
+          }
+          const original = await check('198.51.100.1')
+          assert.equal(original.decision, 'allow')
+          await recordEvent(db, original)
+          const suspicious = await check('198.51.100.2')
+          assert.equal(suspicious.decision, 'block')
+          assert.equal(suspicious.revoked, true)
+          await recordEvent(db, {...suspicious,alert:true})
+          assert.equal((await client.query('SELECT status FROM active_sessions WHERE session_id=$1',[bound])).rows[0].status,'blocked')
+          const alerts = await client.query('SELECT a.severity,e.metadata FROM security_alerts a JOIN session_events e ON e.event_id=a.event_id WHERE e.session_id=$1',[bound])
+          assert.equal(alerts.rows.length,1)
+          assert.equal(alerts.rows[0].severity,'critical')
+          assert.equal(alerts.rows[0].metadata.revoked,true)
+        } finally {
+          connection.connect = oldConnect
+          if (oldSecret === undefined) delete process.env.JWT_SECRET
+          else process.env.JWT_SECRET = oldSecret
+        }
+
       } finally {
         await client.query('RESET search_path')
         await client.query(`DROP SCHEMA "${schema}" CASCADE`)

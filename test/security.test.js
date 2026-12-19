@@ -14,13 +14,15 @@ const { parseTrustProxy } = require('../src/utils/trustProxy')
 const { createRateLimit } = require('../src/utils/rateLimit')
 const { enforce } = require('../src/modules/enforcementLayer')
 const originalQuery = db.query
-const users = new Map(), sessions = new Map(), events = []
+const originalConnect = db.connect
+const users = new Map(), sessions = new Map(), events = [], alerts = []
 const password = 'a long local test password'
 let outage = false, registrationFault = false, revokeOnTouch = false, server, base
 
 // Query-level fake: tests real HTTP/middleware, not PostgreSQL SQL semantics.
 db.query = async (sql, params) => {
   if (outage) throw new Error('private database error')
+  if (['BEGIN','COMMIT','ROLLBACK'].includes(sql)) return { rows: [] }
   if (sql.includes('INSERT INTO users')) {
     if (registrationFault) throw new Error('private database error')
     if (users.has(params[1])) throw Object.assign(new Error('duplicate'), { code: '23505' })
@@ -38,27 +40,45 @@ db.query = async (sql, params) => {
   }
   if (sql.includes('SELECT session_id,') && sql.includes('active_sessions')) {
     const row = sessions.get(params[0])
-    return { rows: row?.status === 'active' && row.user_id === params[1] && row.expires_at > new Date() ? [row] : [] }
+    if (!row || row.status !== 'active' || row.user_id !== params[1] || !(row.expires_at > new Date())) return { rows: [] }
+    const recent_cross_ip = Boolean(row.observed_ip_hash && row.observed_ip_hash !== params[2] &&
+      row.observed_at >= new Date(Date.now() - params[3] * 1000))
+    return { rows: [{ ...row, recent_cross_ip }] }
   }
-  if (sql.includes('COUNT(DISTINCT')) return { rows: [{ ip_count: '1' }] }
-  if (sql.includes('SET last_seen =')) {
-    const row = sessions.get(params[2])
+  if (sql.includes('SELECT s.session_id, u.password')) {
+    const row = sessions.get(params[0])
+    const user = [...users.values()].find(u => u.id === params[1])
+    return { rows: row?.status === 'active' && row.user_id === params[1] &&
+      row.expires_at > new Date() && user ? [{session_id: row.session_id,password:user.password}] : [] }
+  }
+  if (sql.includes('SET observed_ip_hash =')) {
+    const row = sessions.get(params[5])
     if (revokeOnTouch) { row.status = 'terminated'; revokeOnTouch = false }
-    if (row?.session_id === params[0] && row.user_id === params[1] &&
+    if (row?.session_id === params[3] && row.user_id === params[4] &&
         row.status === 'active' && row.expires_at > new Date()) {
-      row.last_seen = new Date()
+      row.observed_ip_hash = params[0]
+      row.observed_at = new Date()
+      if (params[1]) row.last_seen = new Date()
+      if (params[2]) { row.status = 'blocked'; row.ended_at = new Date() }
       return { rowCount: 1, rows: [] }
     }
     return { rowCount: 0, rows: [] }
   }
   if (sql.includes('UPDATE active_sessions')) {
     const row = sessions.get(params[0])
-    if (row?.user_id === params[1] && row.status === 'active') { row.status = 'terminated'; row.ended_at = new Date() }
+    const allowed = row?.user_id === params[1] && row.status === 'active' &&
+      (!sql.includes('RETURNING') || row.expires_at > new Date())
+    if (allowed) { row.status = 'terminated'; row.ended_at = new Date() }
+    return { rowCount: allowed ? 1 : 0, rows: allowed ? [{session_id:row.session_id}] : [] }
+  }
+  if (sql.includes('INSERT INTO session_events')) {
+    events.push(params)
+    if (params[9]) alerts.push(params)
     return { rows: [] }
   }
-  if (sql.includes('INSERT INTO session_events')) { events.push(params); return { rows: [] } }
   throw new Error('Unexpected query')
 }
+db.connect = async () => ({ query: (...args) => db.query(...args), release() {} })
 const { createApp } = require('../src/app')
 const app = createApp()
 before(async () => {
@@ -68,6 +88,7 @@ before(async () => {
 })
 after(async () => {
   db.query = originalQuery
+  db.connect = originalConnect
   await new Promise((resolve, reject) => server.close(err => err ? reject(err) : resolve()))
 })
 const context = { 'User-Agent': 'SIF-Test', 'Accept-Language': 'en-US' }
@@ -213,6 +234,57 @@ test('logout revokes only requested token and is idempotent',async()=>{
   assert.equal((await request('/health',{token})).status,403)
   assert.equal((await request('/health',{token:token2})).status,200)
   assert.ok(events.some(event=>event[5]==='block'))
+})
+test('recent cross-IP reuse revokes the exact token and creates structured alert', async () => {
+  app.set('trust proxy', '127.0.0.1')
+  try {
+    const body = {email:'demo@example.test',password}
+    const a = await request('/auth/login',{method:'POST',body,headers:{'X-Forwarded-For':'198.51.100.1'}})
+    const b = await request('/auth/login',{method:'POST',body,headers:{'X-Forwarded-For':'198.51.100.1'}})
+    assert.equal(a.status,200); assert.equal(b.status,200)
+    const first = a.data.token
+    assert.equal((await request('/health',{token:first,headers:{'X-Forwarded-For':'198.51.100.1'}})).status,200)
+    assert.equal((await request('/health',{token:first,headers:{'X-Forwarded-For':'198.51.100.2'}})).status,403)
+    assert.equal(sessions.get(hashToken(first)).status,'blocked')
+    assert.equal((await request('/health',{token:first,headers:{'X-Forwarded-For':'198.51.100.1'}})).status,403)
+    assert.equal((await request('/health',{token:b.data.token,headers:{'X-Forwarded-For':'198.51.100.1'}})).status,200)
+    const alert = alerts.find(event => event[0] === a.data.sessionId && event[4] === 'critical')
+    assert.ok(alert)
+    const meta=JSON.parse(alert[8])
+    assert.ok(meta.revoked)
+    assert.ok(meta.signals.some(signal=>signal.code==='recent_cross_ip_reuse'))
+    assert.ok(!alert[8].includes(first))
+    assert.equal((await request('/auth/reauthenticate',{method:'POST',token:first,body:{password}})).status,401)
+  } finally { app.set('trust proxy',false) }
+})
+test('older IP observation triggers challenge, not critical revocation', async () => {
+  app.set('trust proxy','127.0.0.1')
+  try {
+    const a=await request('/auth/login',{method:'POST',body:{email:'demo@example.test',password},headers:{'X-Forwarded-For':'198.51.100.1'}})
+    assert.equal(a.status,200)
+    const t=a.data.token
+    assert.equal((await request('/health',{token:t,headers:{'X-Forwarded-For':'198.51.100.1'}})).status,200)
+    sessions.get(hashToken(t)).observed_at = new Date(Date.now()-3601000)
+    assert.equal((await request('/health',{token:t,headers:{'X-Forwarded-For':'198.51.100.2'}})).status,401)
+    assert.equal(sessions.get(hashToken(t)).status,'active')
+  } finally { app.set('trust proxy',false) }
+})
+test('password reauthentication rotates token, binds context, denies wrong password and reuse', async () => {
+  const a=await request('/auth/login',{method:'POST',body:{email:'demo@example.test',password}})
+  assert.equal(a.status,200)
+  const t=a.data.token, headers={'User-Agent':'VerifiedNewClient'}
+  assert.equal((await request('/health',{token:t,headers})).status,401)
+  assert.equal((await request('/auth/reauthenticate',{method:'POST',token:t,headers,body:{password:'wrong'}})).status,401)
+  assert.equal(sessions.get(hashToken(t)).status,'active')
+  const renew=await request('/auth/reauthenticate',{method:'POST',token:t,headers,body:{password}})
+  assert.equal(renew.status,200)
+  assert.notEqual(renew.data.token,t)
+  assert.equal(sessions.get(hashToken(t)).status,'terminated')
+  assert.equal((await request('/health',{token:t})).status,403)
+  assert.equal((await request('/health',{token:renew.data.token,headers})).status,200)
+  assert.equal((await request('/auth/reauthenticate',{method:'POST',token:t,headers,body:{password}})).status,401)
+  assert.ok(events.some(event=>event[2]==='reauth_success'))
+  assert.ok(events.some(event=>event[2]==='reauth_failed'))
 })
 test('login requests are rate limited, including altered forwarded IPs',async()=>{
   let result

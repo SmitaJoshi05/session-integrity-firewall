@@ -2,7 +2,7 @@
 
 **Context-aware session validation and risk-based access control for Express APIs.**
 
-Session Integrity Firewall is a cybersecurity research prototype that adds a stateful session-validation layer to JWT-based authentication. It binds an issued token to request-context hashes at login, validates that context on subsequent protected requests, assigns a deterministic risk score, and records the resulting access decision in PostgreSQL.
+Session Integrity Firewall is a cybersecurity research prototype that adds a stateful session-validation layer to JWT-based authentication. It binds an issued token to request-context hashes at login, validates that context on subsequent protected requests, assigns a configurable, explainable risk score, and records the resulting access decision in PostgreSQL.
 
 The current implementation is a Node.js backend with a protected demonstration endpoint, not a standalone network firewall or production-ready authentication service.
 
@@ -18,9 +18,9 @@ SIF explores an additional application-layer control for detecting contextual ch
 - **JWT issuance and verification:** HS256-signed bearer tokens with pinned issuer and audience, unique JWT IDs, and configurable expiry (default: one hour).
 - **Session binding:** SHA-256 hashes of the JWT, IP address and User-Agent are persisted at login. A composite context hash is derived from IP, User-Agent and Accept-Language.
 - **Request validation:** The protected route verifies the JWT, database expiry and corresponding active session/context hashes. A successful validation updates `last_seen` only while the session is still active and unexpired.
-- **Risk evaluation:** A deterministic, reason-based score and risk level are assigned to each protected request.
-- **Access enforcement:** Requests are allowed, blocked with HTTP 403, or rejected with HTTP 401 when additional verification is indicated. The challenge response does not implement MFA.
-- **Audit logging:** Protected-request decisions are written to the `session_events` table, including risk score, risk level, action and hashed context. Logging is best effort.
+- **Risk evaluation:** Configurable, explainable context signals are combined without double-counting the composite device hash. Recent cross-IP token use is assessed using the latest observed IP hash and timestamp for that session.
+- **Access enforcement:** Unchanged context is allowed; suspicious context is challenged with HTTP 401 or critically risky sessions are revoked and blocked with HTTP 403. Password reauthentication rotates an active token and binds the replacement to the new context; it is not MFA.
+- **Audit logging and alerts:** Protected-request decisions include structured signal weights, policy, reason and revocation outcome in `session_events.metadata`. Authenticated contextual challenges and revocations create linked `security_alerts` records in the same SQL statement as the event. Logging is best effort for protected requests; successful reauthentication logs within the rotation transaction.
 - **Session revocation:** Authenticated logout terminates only the matching token/user session.
 - **Authentication throttling:** Process-local registration and login request limits.
 - **Session lifecycle:** JWT expiration is stored in the session row; a background task and manual command mark expired sessions without deleting history.
@@ -28,19 +28,26 @@ SIF explores an additional application-layer control for detecting contextual ch
 
 ### Risk and decision policy
 
-The current policy in [riskEngine.js](src/modules/riskEngine.js) and [decisionEngine.js](src/modules/decisionEngine.js) is based on the validator's first applicable reason, not a cumulative score.
+The default policy in [riskEngine.js](src/modules/riskEngine.js) combines independent IP and User-Agent differences. Device hash differences count separately only when IP and UA match. Recent cross-IP reuse overlaps with the IP signal, so the final score is `min(100, max(sum of independent context weights, recent cross-IP weight))`. A verified, unchanged context scores zero; missing, invalid, expired or unknown sessions and database failures always deny independently of configuration.
 
-| Validation reason | Score | Risk level | Decision | Protected endpoint response |
-| --- | ---: | --- | --- | --- |
-| `ok` | 0 | Low | Allow | 200 |
-| `concurrent_session` | 95 | Critical | Block | 403 |
-| `ip_mismatch` | 85 | Critical | Block | 403 |
-| `ua_mismatch`, `device_mismatch` | 65 | High | Challenge | 401 |
-| `no_token`, `invalid_token`, `session_not_found` | 100 | Critical | Block | 403 |
-| `db_error` | 100 | Critical | Block | 503 |
-| Other invalid reasons | 100 | Critical | Block | 403 |
+| Signal / scenario | Default score | Outcome |
+| --- | ---: | --- |
+| Matching active session | 0 | Allow (200) |
+| IP differs, no recent conflicting observation | 55 | Challenge (401) |
+| User-Agent differs | 45 | Challenge (401) |
+| Device hash differs with IP and UA unchanged | 45 | Challenge (401) |
+| IP and User-Agent differ | 100 | Revoke session and block (403) |
+| Same token observed from different IPs within 120 seconds | At least 95 | Revoke session and block (403) |
+| Missing/invalid JWT or unavailable/expired session | 100 | Block (403) |
+| Database validation error | 100 | Deny (503) |
 
-The concurrency rule exists but is ineffective with the current unique-token schema. Unknown validation outcomes are blocked; database errors return 503.
+Scores at or above the configured block threshold (default 90) revoke a matched active session when context is suspicious; any lower nonzero context risk challenges. These are heuristic risk weights, not calibrated probabilities or evidence of actual theft. A network switch can legitimately trigger a challenge or block. Requests from the same IP with identical headers can evade the context heuristic. Distinct tokens belonging to the same user are evaluated independently.
+
+The validator serializes reads and writes of the token-bound session row using a PostgreSQL transaction and `SELECT ... FOR UPDATE`. The latest observed IP hash and observation time are updated for a valid bearer token, including challenged requests. Login itself does not count as a protected-request observation. Context scoring, conditional activity updates and critical revocation occur before the transaction commits. This detects recent sequential cross-IP use, not proof that requests ran simultaneously. Already-authorized in-flight operations are not cancelled.
+
+### Password step-up
+
+For an active session with a challenged context, send `POST /auth/reauthenticate` using the bearer token and JSON `{"password":"YOUR_PASSWORD"}`. The password is checked against the account that owns the token. A successful transaction terminates the old token, creates a replacement with fresh context and logs the rotation. A revoked or expired token cannot be renewed; sign in normally. This route is rate-limited and can also be used voluntarily for active tokens; it is password reauthentication, not a separate authentication factor or MFA.
 
 ## System architecture
 
@@ -59,13 +66,14 @@ flowchart TD
     B -->|"JWT and session ID"| C
     A -->|"GET /health"| I["Request interceptor"]
     I --> V["Session validator"]
-    S -.->|"Read active, unexpired session"| V
-    V -->|"Update last_seen if validated"| S
+    S -.->|"Lock active, unexpired session"| V
+    V -->|"Observe, update activity or revoke atomically"| S
     CLEAN["Periodic expiry cleanup"] --> S
     V --> K["Risk engine"]
     K --> D["Decision engine"]
     D --> G["Audit logger"]
     G --> E[("session_events")]
+    G --> ALERT[("security_alerts")]
     G --> F{"Enforcement"}
     F -->|"Allow"| H["Protected health response: 200"]
     F -->|"Challenge"| Q["Verification required: 401"]
@@ -74,19 +82,21 @@ flowchart TD
         U
         S
         E
+        ALERT
     end
 ```
 
-The auth router verifies the bearer token on logout and terminates the matching active session. Revocation is idempotent and does not require the original context.
+The auth router verifies the bearer token on logout and terminates the matching active session. Revocation is idempotent and does not require the original context. The reauthentication endpoint verifies the account password and rotates the valid active session within one transaction.
 
 ### Data model
 
 | Table | Purpose |
 | --- | --- |
 | `users` | Unique usernames and emails, bcrypt password hashes, creation timestamps. |
-| `active_sessions` | User-linked UUID sessions, unique token hash, context hashes, timestamps (including expiry and end), status. |
+| `active_sessions` | User-linked UUID sessions, unique token hash, context hashes, timestamps (including expiry and end), latest observed IP hash/time, status. |
 | `schema_migrations` | Applied migration filenames, checksums and timestamps. |
-| `session_events` | Session/user references when available, risk scores, decisions, context hashes and event timestamps. |
+| `session_events` | Session/user references, risk scores, decisions, hashed context, signal/decision metadata and timestamps. |
+| `security_alerts` | Linked contextual challenge/revocation events, severity, workflow status and timestamps. |
 
 ## Technology stack
 
@@ -123,6 +133,7 @@ session-integrity-firewall/
 ├── test/
 │   ├── architecture.test.js
 │   ├── postgres.integration.test.js
+│   ├── risk.test.js
 │   └── security.test.js
 ├── src/
 │   ├── app.js
@@ -134,11 +145,13 @@ session-integrity-firewall/
 │   │   ├── expireSessions.js
 │   │   ├── init.sql
 │   │   ├── migrate.js
+│   │   ├── transaction.js
 │   │   └── migrations/
 │   │       ├── 001_create_users.sql
 │   │       ├── 002_create_active_sessions.sql
 │   │       ├── 003_create_session_events.sql
-│   │       └── 004_session_lifecycle.sql
+│   │       ├── 004_session_lifecycle.sql
+│   │       └── 005_risk_observations_alerts.sql
 │   ├── modules/
 │   │   ├── auditLogger.js
 │   │   ├── decisionEngine.js
@@ -152,6 +165,7 @@ session-integrity-firewall/
 │   │   ├── auth.js
 │   │   └── protected.js
 │   ├── services/
+│   │   ├── reauthentication.js
 │   │   └── sessionLifecycle.js
 │   └── utils/
 │       ├── hash.js
@@ -229,6 +243,14 @@ SESSION_CLEANUP_INTERVAL_MS=60000
 | `TRUST_PROXY` | Optional comma-separated trusted proxy IP addresses/CIDRs. Defaults to direct connections (forwarded headers ignored). Only use addresses/subnets exclusively controlled by your deployment and configure the proxy to sanitize forwarded headers. |
 | `PORT` | Express listening port; defaults to `3000`. |
 | `SESSION_CLEANUP_INTERVAL_MS` | Background expiry marking interval (default 60000). |
+| `SIF_RISK_IP_WEIGHT` | IP difference weight (default 55). |
+| `SIF_RISK_UA_WEIGHT` | User-Agent difference weight (default 45). |
+| `SIF_RISK_DEVICE_WEIGHT` | Independent composite context difference weight (default 45). |
+| `SIF_RISK_RECENT_CONTEXT_WEIGHT` | Recent cross-IP reuse weight (default 95). |
+| `SIF_RISK_BLOCK_THRESHOLD` | Critical block/revocation threshold (default 90). |
+| `SIF_CONTEXT_WINDOW_SECONDS` | Recent cross-IP observation window (default 120, range 1–3600). |
+
+Weights and the block threshold must be integers from 1 to 100. Changing them does not permit unverified sessions to bypass authentication.
 
 Generate a fresh JWT signing secret locally, for example:
 
@@ -246,7 +268,7 @@ npm run migrate
 
 The migration runner uses one PostgreSQL connection and transaction, takes a transaction-scoped advisory lock, and records each applied filename and SHA-256 checksum in `schema_migrations`. Subsequent runs skip recorded files and reject missing or modified recorded migrations. Do not run `src/db/init.sql`; it is retained as historical reference.
 
-**Upgrade note:** The first tracked migration run can replay the original table/index creation scripts. Migration 004 adds lifecycle fields, widens the original `users` column limits, and terminates existing active sessions because their original JWT expiration is not recoverable from stored hashes. Users must log in again. Session and audit history is preserved. Stop the older application, back up the database, run the migration, then start the new server. This supports the original project schemas; arbitrary custom schemas are not guaranteed compatible. Do not edit a migration once recorded.
+**Upgrade note:** The first tracked migration run can replay the original table/index creation scripts. Migration 004 adds lifecycle fields, widens the original `users` column limits, and terminates existing active sessions because their original JWT expiration is not recoverable from stored hashes. Users must log in again when migration 004 is newly applied. Migration 005 adds latest observation fields and an alert table without invalidating sessions. Session and audit history is preserved. Stop the older application, back up the database, run the migration, then start the new server. This supports the original project schemas; arbitrary custom schemas are not guaranteed compatible. Do not edit a migration once recorded.
 
 ### 5. Start the application
 
@@ -274,9 +296,10 @@ Requests to registration and login use JSON bodies. Protected requests use the `
 | POST | `/auth/register` | `username`, `email`, `password` | 201 with created user; 400 for invalid inputs, 409 for duplicate details, 429 when throttled; generic 500 on other errors. |
 | POST | `/auth/login` | `email`, `password` | 200 with `token` and `sessionId`; 400 for malformed input, 401 for invalid credentials, 429 when throttled; generic 500 on other errors. |
 | GET | `/health` | Bearer token | 200 for allow, 401 for challenge, 403 for block, 503 for validation DB errors. Returns only risk score, level and decision in `sifData` on allow. |
+| POST | `/auth/reauthenticate` | Active bearer token, JSON password | 200 with replacement token/sessionId; 400 invalid input, 401 failed verification, 429 throttled. |
 | POST | `/auth/logout` | Bearer token | 200 idempotent logout; 401 for missing or invalid token; 500 on database error. |
 
-Unknown routes return 404. Login allows 20 requests per source IP per 15-minute window; registration allows 10. Limits are process-local, bounded, and return 429 with Retry-After when exceeded (503 when the limiter is at capacity).
+Unknown routes return 404. Login allows 20 requests per source IP per 15-minute window; registration and reauthentication each allow 10. Limits are process-local, bounded, and return 429 with Retry-After when exceeded (503 when the limiter is at capacity).
 
 ## Manual security testing with Postman
 
@@ -312,19 +335,25 @@ The repository includes Postman workspace metadata (`.postman/resources.yaml`) a
 | Valid token and unchanged context | 200; score 0, decision `allow`. |
 | Missing token | 403; `no_token`, critical. |
 | Invalid or expired token | 403; `invalid_token`, critical. |
-| Valid token with changed client IP | 403; `ip_mismatch`, critical. |
+| Valid token with changed client IP, no recent conflicting observation | 401; `ip_mismatch`, high. |
+| Valid token observed recently from another IP | 403; `concurrent_session`, critical; matching session blocked. |
 | Valid token with changed User-Agent only | 401; `ua_mismatch`, high. |
 | Valid token with changed Accept-Language only | 401; `device_mismatch`, high. |
 | Invalid login credentials | 401. |
+| Password reauthentication with active challenged token | 200; fresh token bound to new context; old token denied. |
 | Logout with a bearer token | 200; subsequent use of the logged-out token returns 403. |
 
 Inspect the recorded decisions in your local database with `psql -h localhost -p 5432 -U YOUR_DB_USER -d sif_db`:
 
 ```sql
-SELECT event_id, event_type, risk_score, risk_level, action_taken, timestamp
+SELECT event_id, event_type, risk_score, risk_level, action_taken, metadata, timestamp
 FROM session_events
 ORDER BY event_id DESC
 LIMIT 20;
+
+SELECT a.alert_id, a.severity, a.status, e.event_type, e.metadata
+FROM security_alerts a JOIN session_events e ON e.event_id = a.event_id
+ORDER BY a.created_at DESC LIMIT 20;
 ```
 
 These are manual test scenarios derived from the code. Run `npm test` for the Node.js built-in HTTP and middleware regression tests. The HTTP and migration-runner tests use a query-level database fake. A real PostgreSQL smoke test is opt-in: create a disposable database with a name ending in `_test`, configure its credentials, and run `SIF_TEST_POSTGRES=1 npm test` (PowerShell: `$env:SIF_TEST_POSTGRES="1"; npm test`). It creates and removes randomly named schemas inside the test database. This test is skipped by default; live PostgreSQL verification is still pending.
@@ -333,18 +362,18 @@ These are manual test scenarios derived from the code. Run `npm test` for the No
 
 The current implementation demonstrates the core middleware workflow. It is not suitable for production deployment without further security work.
 
-- **Logout and revocation:** Logout revokes the matching active session; blocking or challenging a request does not automatically terminate the stored session.
-- **Concurrency detection:** The validator checks distinct IP hashes for a token whose hash must be unique in `active_sessions`; that query cannot observe multiple context records for the same token under the current schema.
+- **Logout and revocation:** Logout and critical context risk revoke only the matching active session. A challenge keeps the session active for password reauthentication; full login is required after blocking.
+- **Context reuse detection:** Rapid cross-IP reuse is a heuristic, not proof of simultaneous access or identity. Legitimate changes can trigger revocation; matching IP/header replays may pass. No cryptographic proof-of-possession or calibrated detection accuracy measurement is implemented.
 - **Context reliability:** IP and header values can change legitimately or be imitated. Forwarded addresses are ignored unless a deployment-specific proxy allowlist is configured. The composite context hash is not a cryptographic device identity.
 - **Session lifecycle:** No refresh-token flow or history retention/deletion policy is implemented. Expiration marks rows without deleting them. Already-authorized in-flight operations are not cancelled by logout. Database connectivity uses local settings; production TLS and least-privilege deployment are still needed.
-- **Operational controls:** There is no implemented MFA challenge flow, IP ban mechanism, geolocation rule, alerting, HTTPS listener, or tamper-evident audit storage. IP-only throttling is process-local and can be evaded by distributed clients; account-aware and shared throttling should be added for production. Duplicate registration returns a generic conflict but can still reveal account existence via its status. Audit insert failures are logged but do not stop enforcement.
+- **Operational controls:** There is no MFA, IP ban mechanism, geolocation rule, alert notification delivery, HTTPS listener, or tamper-evident audit storage. Alerts are stored in PostgreSQL; a dashboard and acknowledgement API are future work. IP-only throttling is process-local and can be evaded by distributed clients; account-aware and shared throttling should be added for production. Duplicate registration returns a generic conflict but can still reveal account existence via its status. Audit insert failures are logged but do not stop enforcement.
 
 ## Future improvements
 
-- Expand middleware coverage and implement risk-based session revocation.
-- Introduce reliable multi-session/replay monitoring and define a session/event retention policy.
+- Expand middleware coverage and add the authorized security dashboard.
+- Evaluate heuristic false positives and define a session/event retention policy.
 - Extend authentication controls with shared/account-aware throttling, and review password reset and policy migration.
-- Implement step-up authentication, configurable risk rules and security alerts.
+- Consider MFA or cryptographic token binding, alert notification delivery and policy calibration.
 - Run and extend PostgreSQL integration tests and export a versioned Postman collection.
 - Explore adaptive anomaly detection and integration with existing applications, as proposed in the research documentation.
 
