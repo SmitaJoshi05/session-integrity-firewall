@@ -9,6 +9,8 @@ async function main() {
   process.env.JWT_SECRET = randomBytes(32).toString('hex')
   process.env.JWT_EXPIRES_IN = '1h'
   process.env.TRUST_PROXY = '127.0.0.1'
+  const password = process.env.SIF_FIXTURE_PASSWORD
+  if (!/^[a-f0-9]{48}$/.test(password || '')) throw new Error('Fixture requires a generated local password')
   const fixture = await createTestDatabase()
   let server
   try {
@@ -16,7 +18,6 @@ async function main() {
     server = createApp().listen(0, '127.0.0.1')
     await once(server, 'listening')
     const url = 'http://127.0.0.1:' + server.address().port
-    const password = randomBytes(24).toString('hex')
     async function req(path, body, token, ua='Fixture', ip, method) {
       const r = await fetch(url+path, {method:method || (body?'POST':'GET'), headers:{
         'Content-Type':'application/json','User-Agent':ua,'Accept-Language':'en-US',
@@ -49,7 +50,7 @@ async function main() {
         if (username==='demo-remote' && (await req('/health',null,session.data.token,'Fixture','192.0.2.20')).status!==403) throw new Error('Portfolio block failed')
       }
     }
-    console.log(JSON.stringify({url,email:'admin@example.test',password}))
+    console.log(JSON.stringify({url,email:'admin@example.test'}))
     process.stdin.resume()
     await once(process.stdin,'end')
   } finally {

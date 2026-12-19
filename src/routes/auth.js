@@ -29,6 +29,7 @@ function createAuthRouter() {
   const loginLimit = createRateLimit({ max: 20 })
   const registerLimit = createRateLimit({ max: 10 })
   const reauthLimit = createRateLimit({ max: 10 })
+  const logoutLimit = createRateLimit({ max: 60 })
   router.use((req, res, next) => {
     res.set('Cache-Control', 'no-store')
     next()
@@ -89,7 +90,7 @@ function createAuthRouter() {
 
   // Possession of a valid bearer token permits revoking only that token's
   // session, even if the client's network context has changed. Idempotent.
-  router.post('/logout', async (req, res) => {
+  router.post('/logout', logoutLimit, async (req, res) => {
     const match = /^Bearer ([^\s]+)$/i.exec(req.get('authorization') || '')
     if (!match) return res.status(401).json({ error: 'Valid bearer token required' })
     try {

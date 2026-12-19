@@ -314,3 +314,21 @@ test('rate limiter bounds distinct keys',()=>{
   limiter({ip:'two'},res,()=>assert.fail());assert.equal(status,503)
   assert.equal(calls,1)
 })
+
+test('reauthentication and logout have independent request limits', async () => {
+  const isolated = createApp().listen(0, '127.0.0.1')
+  await once(isolated, 'listening')
+  try {
+    const origin = 'http://127.0.0.1:' + isolated.address().port
+    for (const [route, limit] of [['reauthenticate', 10], ['logout', 60]]) {
+      for (let i = 0; i <= limit; i++) {
+        const response = await fetch(origin + '/auth/' + route, { method: 'POST' })
+        await response.arrayBuffer()
+        assert.equal(response.status, i < limit ? 401 : 429)
+        if (i === limit) assert.ok(Number(response.headers.get('retry-after')) > 0)
+      }
+    }
+  } finally {
+    await new Promise(resolve => isolated.close(resolve))
+  }
+})

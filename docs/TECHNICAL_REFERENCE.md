@@ -33,7 +33,7 @@ SIF explores an additional application-layer control for detecting contextual ch
 - **Access enforcement:** Unchanged context is allowed; suspicious context is challenged with HTTP 401 or critically risky sessions are revoked and blocked with HTTP 403. Password reauthentication rotates an active token and binds the replacement to the new context; it is not MFA.
 - **Audit logging and alerts:** Protected-request decisions include structured signal weights, policy, reason and revocation outcome in `session_events.metadata`. Authenticated contextual challenges and revocations create linked `security_alerts` records in the same SQL statement as the event. Logging is best effort for protected requests; successful reauthentication logs within the rotation transaction.
 - **Session revocation:** Authenticated logout terminates only the matching token/user session.
-- **Authentication throttling:** Process-local registration and login request limits.
+- **Authentication throttling:** Independent process-local, per-IP limits per 15-minute window: registration 10, login 20, reauthentication 10, logout 60. Throttled responses include HTTP 429 and Retry-After.
 - **Session lifecycle:** JWT expiration is stored in the session row; a background task and manual command mark expired sessions without deleting history.
 - **Security console:** Same-origin monitoring UI with role-gated metrics, session lists, filtered security events, alert acknowledgement, authorized session termination and operator action history.
 - **Database layer:** Parameterized PostgreSQL queries, a bounded connection pool, and transactional, checksum-tracked SQL migrations.
@@ -360,7 +360,7 @@ Requests to registration and login use JSON bodies. Protected requests use the `
 | POST | `/auth/login` | `email`, `password` | 200 with `token` and `sessionId`; 400 for malformed input, 401 for invalid credentials, 429 when throttled; generic 500 on other errors. |
 | GET | `/health` | Bearer token | 200 for allow, 401 for challenge, 403 for block, 503 for validation DB errors. Returns only risk score, level and decision in `sifData` on allow. |
 | POST | `/auth/reauthenticate` | Active bearer token, JSON password | 200 with replacement token/sessionId; 400 invalid input, 401 failed verification, 429 throttled. |
-| POST | `/auth/logout` | Bearer token | 200 idempotent logout; 401 for missing or invalid token; 500 on database error. |
+| POST | `/auth/logout` | Bearer token | 200 idempotent logout; 401 for missing or invalid token; 429 when throttled; 500 on database error. |
 
 Unknown routes return 404. Login allows 20 requests per source IP per 15-minute window; registration and reauthentication each allow 10. Limits are process-local, bounded, and return 429 with Retry-After when exceeded (503 when the limiter is at capacity).
 

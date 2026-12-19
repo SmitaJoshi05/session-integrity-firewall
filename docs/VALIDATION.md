@@ -4,7 +4,7 @@ Validation snapshot: 19 December 2026. Local isolated Linux environment, Node.js
 
 ## Latest review (Phase 8)
 
-19 December 2026: 45 automated tests passed with live PostgreSQL enabled, zero failures or skips. The actual Chromium smoke test passed again. A separate Newman execution of the checked-in Postman v2.1 collection against an isolated PostgreSQL-backed HTTP fixture passed all 13 requests and 16 assertions. Four dashboard screenshots were captured from actual synthetic HTTP traffic. See [release review](RELEASE_REVIEW.md) for scope and hosted run evidence.
+19 December 2026: 46 automated tests passed with live PostgreSQL enabled, zero failures or skips. The actual Chromium smoke test passed again. A separate Newman execution of the checked-in Postman v2.1 collection against an isolated PostgreSQL-backed HTTP fixture passed all 13 requests and 16 assertions. Four dashboard screenshots were captured from actual synthetic HTTP traffic. See [release review](RELEASE_REVIEW.md) for scope and hosted run evidence.
 
 ## Phase 6 automated tests
 

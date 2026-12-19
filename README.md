@@ -72,7 +72,11 @@ docker compose up -d --build --wait
 
 Open **http://127.0.0.1:3000/dashboard/**.
 
-1. Register an account through `POST /auth/register` (see the [Postman collection](postman/SIF.postman_collection.json)).
+1. Register your operator account with a manual Postman request to `POST http://127.0.0.1:3000/auth/register`, using JSON (replace the password with your own private password of at least 15 characters):
+   ```json
+   {"username":"demo-operator","email":"demo@example.test","password":"REPLACE_WITH_YOUR_PRIVATE_PASSWORD"}
+   ```
+   The separate [Postman demo collection](postman/SIF.postman_collection.json) generates an ordinary user, not an operator.
 2. Provision a trusted operator role for the account you registered:
    ```bash
    docker compose run --rm --no-deps migrate node src/db/setRole.js demo@example.test admin
@@ -98,7 +102,7 @@ Run the [Postman collection](postman/SIF.postman_collection.json) sequentially a
 
 | Evidence | Recorded result |
 | --- | --- |
-| Automated suite (with PostgreSQL opt-in) | 45 passed, 0 failed, 0 skipped |
+| Automated suite (with PostgreSQL opt-in) | 46 passed, 0 failed, 0 skipped |
 | Postman local demo | 13 requests, 16 assertions passed |
 | Browser smoke test | Real Chromium; login, alerts, termination, audit, logout and mobile layout |
 | npm audit | 0 known vulnerabilities at the validation snapshot |

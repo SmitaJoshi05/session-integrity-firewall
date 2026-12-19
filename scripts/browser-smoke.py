@@ -2,12 +2,15 @@
 import json
 import os
 import subprocess
+import secrets
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
 root = Path(__file__).resolve().parents[1]
+password = secrets.token_hex(24)
 fixture = subprocess.Popen(["node", "scripts/browser-fixture.js"], cwd=root, stdin=subprocess.PIPE,
-                           stdout=subprocess.PIPE, text=True)
+                           stdout=subprocess.PIPE, text=True,
+                           env={**os.environ, "SIF_FIXTURE_PASSWORD": password})
 try:
     settings = json.loads(fixture.stdout.readline())
     with sync_playwright() as p:
@@ -17,7 +20,7 @@ try:
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(settings["url"] + "/dashboard/")
         page.locator("#email").fill(settings["email"])
-        page.locator("#password").fill(settings["password"])
+        page.locator("#password").fill(password)
         page.locator("#login-button").click()
         expect(page.locator("#active-sessions")).to_have_text("2")
         expect(page.locator("#open-alerts")).to_have_text("1")
