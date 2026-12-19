@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>SIF | Security Console</title>
+  <link rel="stylesheet" href="/dashboard/styles.css">
+  <script defer src="/dashboard/app.js"></script>
+</head>
+<body>
+  <main id="login" class="login">
+    <section class="login-info">
+      <div class="brand"><span class="brand-mark">S</span><span>SIF<span class="brand-sub">SESSION INTEGRITY FIREWALL</span></span></div>
+      <div class="login-copy"><div class="eyebrow">APPLICATION SECURITY / MONITORING</div><h1>Visibility into<br>every session.</h1><p>Monitor activity, investigate contextual anomalies and respond to suspicious sessions from one security console.</p></div>
+      <div class="login-bottom"><span class="status-dot"></span> CONTEXT-AWARE SESSION PROTECTION</div>
+    </section>
+    <section class="login-panel"><form id="login-form" class="login-form">
+      <div class="eyebrow">AUTHORIZED ACCESS</div><h2>Sign in to SIF</h2><p>Use your administrator or analyst account.</p>
+      <label for="email">Email address</label><input id="email" name="email" type="email" autocomplete="username" placeholder="analyst@example.com" maxlength="150" required>
+      <label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required>
+      <button type="submit" class="primary" id="login-button">Sign in <span aria-hidden="true">→</span></button>
+      <p id="login-error" role="alert" class="error"></p><small>Access is checked against your account role on every request. Tokens remain in browser memory.</small>
+    </form></section>
+  </main>
+  <div id="console" class="shell" hidden>
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark">S</span><span>SIF<span class="brand-sub">SECURITY CONSOLE</span></span></div>
+      <nav aria-label="Console navigation">
+        <div class="nav-label">MONITOR</div>
+        <button class="nav active" data-panel="overview"><span aria-hidden="true">▦</span> Overview</button>
+        <button class="nav" data-panel="sessions"><span aria-hidden="true">◎</span> Sessions</button>
+        <button class="nav" data-panel="events"><span aria-hidden="true">≡</span> Security events</button>
+        <button class="nav" data-panel="alerts"><span aria-hidden="true">◇</span> Alerts</button>
+        <div class="nav-label">GOVERNANCE</div>
+        <button class="nav" data-panel="actions"><span aria-hidden="true">▤</span> Operator activity</button>
+      </nav>
+      <div class="sidebar-footer"><div class="identity"><span class="avatar" id="avatar">S</span><div><strong id="operator"></strong><small id="role"></small></div></div><button id="logout" class="secondary">Sign out</button></div>
+    </aside>
+    <main class="workspace">
+      <header class="top"><div><div class="eyebrow">SIF / SECURITY OPERATIONS</div><h1 id="page-title">Overview</h1><p id="page-description">Session activity and risk signals across protected requests.</p></div><div class="top-actions"><span id="connection" class="connection">Connecting</span><button id="refresh" class="secondary">↻ Refresh</button></div></header>
+      <p id="notice" role="status" aria-live="polite" class="notice" hidden></p>
+      <section id="overview">
+        <div class="stats">
+          <article class="stat"><div>Active sessions <span class="metric-symbol blue">◎</span></div><strong id="active-sessions">—</strong><small>Currently valid sessions</small></article>
+          <article class="stat"><div>Blocked requests <span class="metric-symbol red">⊘</span></div><strong id="blocked">—</strong><small>Last 24 hours</small></article>
+          <article class="stat"><div>Challenges <span class="metric-symbol amber">◇</span></div><strong id="challenged">—</strong><small>Last 24 hours</small></article>
+          <article class="stat"><div>Open alerts <span class="metric-symbol purple">!</span></div><strong id="open-alerts">—</strong><small>Awaiting acknowledgement</small></article>
+        </div>
+        <div class="charts">
+          <article class="panel"><div class="panel-head"><div><h2>Request activity</h2><p>Last 7 database calendar days</p></div><div class="legend"><span class="dot green"></span>Allowed <span class="dot amber"></span>Challenge <span class="dot red"></span>Blocked</div></div><div id="trend" class="trend" aria-label="Daily decision counts"></div></article>
+          <article class="panel"><div class="panel-head"><div><h2>Risk distribution</h2><p>Protected requests · last 24h</p></div></div><div id="risk-distribution" class="risk-distribution"></div><div class="panel-foot">Contextual scores are heuristic, not confirmed incidents.</div></article>
+        </div>
+        <article class="panel recent"><div class="panel-head"><div><h2>Recent security events</h2><p>Latest recorded decisions</p></div><button class="text-button" data-panel="events">View all →</button></div><div class="table-wrap"><table><thead><tr><th>Event</th><th>Account</th><th>Risk</th><th>Decision</th><th>Time</th></tr></thead><tbody id="recent-rows"></tbody></table></div></article>
+      </section>
+      <section id="detail" hidden>
+        <article class="panel"><div class="panel-head detail-head"><div><h2 id="detail-title"></h2><p id="detail-subtitle"></p></div><div id="filters" class="filters"></div></div>
+          <div class="table-wrap"><table id="detail-table"><thead><tr id="detail-headers"></tr></thead><tbody id="detail-rows"></tbody></table></div>
+          <div class="pagination"><button id="prev" class="secondary">← Previous</button><span id="page-number">Page 1</span><button id="next" class="secondary">Next →</button></div>
+        </article>
+      </section>
+    </main>
+  </div>
+  <dialog id="confirm-dialog"><h2 id="confirm-title">Confirm action</h2><p id="confirm-message"></p><div class="dialog-actions"><button id="cancel-action" class="secondary">Cancel</button><button id="confirm-action" class="primary">Confirm</button></div></dialog>
+</body>
+</html>

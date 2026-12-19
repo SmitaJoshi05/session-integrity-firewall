@@ -11,6 +11,6 @@ CREATE TABLE IF NOT EXISTS active_sessions (
                 CHECK (status IN ('active', 'terminated', 'blocked'))
 );
 
-CREATE INDEX idx_active_sessions_user_id  ON active_sessions(user_id);
-CREATE INDEX idx_active_sessions_status   ON active_sessions(status);
-CREATE INDEX idx_active_sessions_token    ON active_sessions(token_hash);
+CREATE INDEX IF NOT EXISTS idx_active_sessions_user_id  ON active_sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_active_sessions_status   ON active_sessions(status);
+CREATE INDEX IF NOT EXISTS idx_active_sessions_token    ON active_sessions(token_hash);

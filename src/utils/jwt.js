@@ -1,18 +1,33 @@
 const jwt = require('jsonwebtoken')
+const { randomUUID } = require('node:crypto')
+const { getJwtConfig } = require('../config')
 
-const SECRET     = process.env.JWT_SECRET
-const EXPIRES_IN = process.env.JWT_EXPIRES_IN || '1h'
+const ISSUER = 'session-integrity-firewall'
+const AUDIENCE = 'sif-api'
+const ALGORITHM = 'HS256'
 
-function issueToken(payload) {
-  return jwt.sign(payload, SECRET, { expiresIn: EXPIRES_IN })
+function issueToken({ userId }) {
+  if (!Number.isSafeInteger(userId) || userId < 1) throw new Error('Invalid user ID')
+  const { secret, expiresIn } = getJwtConfig()
+  return jwt.sign({ userId }, secret, {
+    algorithm: ALGORITHM, issuer: ISSUER, audience: AUDIENCE,
+    jwtid: randomUUID(), expiresIn
+  })
 }
 
 function verifyToken(token) {
+  const { secret } = getJwtConfig()
   try {
-    return { valid: true, decoded: jwt.verify(token, SECRET) }
-  } catch (err) {
-    return { valid: false, error: err.message }
+    const decoded = jwt.verify(token, secret, {
+      algorithms: [ALGORITHM], issuer: ISSUER, audience: AUDIENCE
+    })
+    if (!decoded || !Number.isSafeInteger(decoded.userId) || decoded.userId < 1 ||
+        typeof decoded.jti !== 'string' || !decoded.jti ||
+        !Number.isSafeInteger(decoded.exp)) return { valid: false }
+    return { valid: true, decoded }
+  } catch {
+    return { valid: false }
   }
 }
 
-module.exports = { issueToken, verifyToken }
+module.exports = { issueToken, verifyToken, getJwtConfig }

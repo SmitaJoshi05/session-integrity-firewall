@@ -1,25 +1,35 @@
 {
   "name": "session-integrity-firewall",
   "version": "1.0.0",
-  "main": "index.js",
+  "main": "src/app.js",
   "scripts": {
-    "dev": "nodemon src/app.js",
-    "test": "jest",
-    "migrate": "node src/db/migrate.js"
+    "dev": "node --watch src/server.js",
+    "test": "node --test",
+    "migrate": "node src/db/migrate.js",
+    "start": "node src/server.js",
+    "sessions:expire": "node src/db/expireSessions.js",
+    "user:role": "node src/db/setRole.js",
+    "benchmark": "node scripts/benchmark.js",
+    "scan:secrets": "node scripts/scan-secrets.js"
   },
-  "keywords": [],
+  "keywords": [
+    "cybersecurity",
+    "application-security",
+    "session-management",
+    "jwt",
+    "risk-based-authentication",
+    "postgresql",
+    "devsecops"
+  ],
   "author": "",
   "license": "ISC",
-  "description": "",
+  "description": "Context-aware JWT session validation, risk-based access control and security operations research prototype",
   "dependencies": {
     "bcryptjs": "^3.0.3",
     "dotenv": "^17.3.1",
     "express": "^5.2.1",
     "jsonwebtoken": "^9.0.3",
     "pg": "^8.20.0"
-  },
-  "devDependencies": {
-    "nodemon": "^3.1.14"
   },
   "repository": {
     "type": "git",
@@ -29,5 +39,6 @@
   "bugs": {
     "url": "https://github.com/SmitaJoshi05/Session-Integrity-Firewall/issues"
   },
-  "homepage": "https://github.com/SmitaJoshi05/Session-Integrity-Firewall#readme"
+  "homepage": "https://github.com/SmitaJoshi05/Session-Integrity-Firewall#readme",
+  "private": true
 }

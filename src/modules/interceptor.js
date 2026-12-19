@@ -14,15 +14,13 @@ function interceptRequest(req, res, next) {
 
   // --- 2. Extract token from Authorization: Bearer <token> ---
   const authHeader = req.headers['authorization'] || ''
-  const rawToken   = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null
+  const rawToken   = /^Bearer ([^\s]+)$/i.exec(authHeader)?.[1] || null
 
   // --- 3. Build req.sif skeleton ---
   // This object is the shared interface between Person A (you) and Person B (risk engine).
   // Fields marked "set by sessionValidator" will be filled in the next middleware.
   req.sif = {
     // Raw values (never stored in DB — only used for hashing)
-    rawIp:    ip,
-    rawUa:    ua,
     rawToken: rawToken,
 
     // Hashed fingerprints (used for DB comparison)
@@ -34,11 +32,10 @@ function interceptRequest(req, res, next) {
     // Set by sessionValidator.js ↓
     userId:      null,   // decoded from JWT
     sessionId:   null,   // UUID from active_sessions
-    sessionData: null,   // full row from active_sessions
     ipMatch:     null,   // true if current IP hash === stored IP hash
     uaMatch:     null,   // true if current UA hash === stored UA hash
     deviceMatch: null,   // true if device hash matches
-    concurrent:  false,  // true if same token used from 2+ IPs simultaneously
+    concurrent:  false,  // true if same token observed from different IPs within configured window
     valid:       false,  // final validity verdict
     reason:      'not_checked' // explanation string for Person B's risk engine
   }

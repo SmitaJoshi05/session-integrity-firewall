@@ -1,47 +1,36 @@
-// src/modules/riskEngine.js
-function evaluateRisk(req, res, next) {
-    if (!req.sif) return next();
+const { getRiskConfig } = require('../config')
 
-    let score = 0;
-    let level = 'low';
-
-    // Person A's validator flags the session as invalid and gives a reason
-    if (!req.sif.valid) {
-        switch(req.sif.reason) {
-            case 'concurrent_session':
-                score = 95;
-                level = 'critical';
-                break;
-            case 'ip_mismatch':
-                score = 85;
-                level = 'critical';
-                break;
-            case 'device_mismatch':
-            case 'ua_mismatch':
-                score = 65;
-                level = 'high';
-                break;
-            case 'session_not_found':
-            case 'invalid_token':
-            case 'no_token':
-                score = 100;
-                level = 'critical';
-                break;
-            default:
-                score = 50;
-                level = 'medium';
-        }
-    } else {
-        // Session is totally valid
-        score = 0;
-        level = 'low';
-    }
-
-    // Attach to the SIF object for the next module
-    req.sif.riskScore = score;
-    req.sif.riskLevel = level;
-
-    next();
+// IP and UA are separate signals. The composite device hash includes both,
+// so count its mismatch only if IP and UA already match. Recent cross-IP
+// reuse overlaps with the IP signal: take max, not the sum of both.
+function scoreRisk(sif, policy = getRiskConfig()) {
+  const contextReasons = ['ip_mismatch', 'ua_mismatch', 'device_mismatch', 'concurrent_session']
+  if (sif.valid === true && sif.reason === 'ok' && !sif.concurrent &&
+      sif.ipMatch === true && sif.uaMatch === true && sif.deviceMatch === true) {
+    return { riskScore: 0, riskLevel: 'low', signals: [], aggregation: 'none' }
+  }
+  if (!contextReasons.includes(sif.reason)) {
+    return { riskScore: 100, riskLevel: 'critical',
+      signals: [{ code: sif.reason || 'validation_failed', weight: 100 }], aggregation: 'hard_deny' }
+  }
+  const signals = []
+  const add = (code, weight) => signals.push({ code, weight })
+  if (sif.ipMatch === false) add('ip_mismatch', policy.ipWeight)
+  if (sif.uaMatch === false) add('ua_mismatch', policy.uaWeight)
+  if (sif.ipMatch === true && sif.uaMatch === true && sif.deviceMatch === false) {
+    add('device_mismatch', policy.deviceWeight)
+  }
+  const baseline = signals.reduce((total, signal) => total + signal.weight, 0)
+  if (sif.concurrent) add('recent_cross_ip_reuse', policy.recentContextWeight)
+  if (!signals.length) return { riskScore: 100, riskLevel: 'critical',
+    signals: [{ code: 'inconsistent_context', weight: 100 }], aggregation: 'hard_deny' }
+  const riskScore = Math.min(100, Math.max(baseline, sif.concurrent ? policy.recentContextWeight : 0))
+  return { riskScore, riskLevel: riskScore >= policy.blockThreshold ? 'critical' : 'high',
+    signals, aggregation: 'max(context_sum,recent_cross_ip_reuse)' }
 }
 
-module.exports = { evaluateRisk };
+function evaluateRisk(req, res, next) {
+  if (req.sif) Object.assign(req.sif, scoreRisk(req.sif))
+  next()
+}
+module.exports = { scoreRisk, evaluateRisk }

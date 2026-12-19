@@ -1,0 +1,11 @@
+# Allow only runtime inputs into the build context.
+**
+!Dockerfile
+!package.json
+!package-lock.json
+!src/
+!src/**
+!public/
+!public/**
+!deploy/
+!deploy/migrate.js
