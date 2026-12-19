@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        image: postgres:17-bookworm
+        image: postgres:17-alpine3.24
         env:
           POSTGRES_DB: sif_test
           POSTGRES_USER: sif_test
@@ -74,6 +74,7 @@ jobs:
           node scripts/setup-compose.js
           docker compose config --quiet
       - name: Build and start local deployment
+        id: deployment
         run: docker compose up -d --build --wait --wait-timeout 180
       - name: Runtime and database checks
         run: |
@@ -90,9 +91,10 @@ jobs:
           only-fixed: false
           output-format: table
       - name: Scan PostgreSQL image (Grype)
+        if: ${{ !cancelled() && steps.deployment.outcome == 'success' }}
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
-          image: postgres:17-bookworm
+          image: postgres:17-alpine3.24
           fail-build: true
           severity-cutoff: high
           only-fixed: false
