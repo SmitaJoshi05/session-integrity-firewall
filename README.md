@@ -111,7 +111,7 @@ The auth router verifies the bearer token on logout and terminates the matching 
 | Context hashing | Node.js built-in `crypto` (SHA-256) |
 | Configuration | `dotenv` |
 | Security console | Native HTML, CSS and JavaScript, served by Express |
-| Development | `nodemon`, npm |
+| Development | Node.js watch mode, npm |
 | Manual API testing | Postman |
 
 ## Project structure
@@ -406,7 +406,7 @@ FROM security_alerts a JOIN session_events e ON e.event_id = a.event_id
 ORDER BY a.created_at DESC LIMIT 20;
 ```
 
-These are manual test scenarios derived from the code. Run `npm test` for the Node.js built-in HTTP and middleware regression tests. The HTTP and migration-runner tests use a query-level database fake. A real PostgreSQL smoke test is opt-in: create a disposable database with a name ending in `_test`, configure its credentials, and run `SIF_TEST_POSTGRES=1 npm test` (PowerShell: `$env:SIF_TEST_POSTGRES="1"; npm test`). It creates and removes randomly named schemas inside the test database. This test is skipped by default; live PostgreSQL verification is still pending.
+These are manual test scenarios derived from the code. Run `npm test` for the Node.js built-in HTTP and middleware regression tests. The HTTP and migration-runner tests use a query-level database fake. Real PostgreSQL integration tests are opt-in: create a disposable database with a name ending in `_test`, configure its credentials, and run `SIF_TEST_POSTGRES=1 npm test` (PowerShell: `$env:SIF_TEST_POSTGRES="1"; npm test`). It creates and removes randomly named schemas inside the test database. These two integration tests are skipped by default; both passed in the Phase 6 validation run (44 total tests passed). See [validation evidence](docs/VALIDATION.md) for the live Chromium test, dependency audit, secret scan, reproducible benchmark and limitations, and [threat model](docs/THREAT_MODEL.md) for the STRIDE review.
 
 ## Known limitations
 
@@ -420,11 +420,11 @@ The current implementation demonstrates the core middleware workflow. It is not 
 
 ## Future improvements
 
-- Expand middleware coverage and run full browser and live PostgreSQL integration tests.
+- Expand integration coverage beyond the validated local PostgreSQL and Chromium smoke tests; add cross-browser and accessibility checks.
 - Evaluate heuristic false positives and define a session/event retention policy.
 - Extend authentication controls with shared/account-aware throttling, and review password reset and policy migration.
 - Consider MFA or cryptographic token binding, alert notification delivery and policy calibration.
-- Run and extend PostgreSQL integration tests and export a versioned Postman collection.
+- Extend PostgreSQL integration tests and export a versioned Postman collection.
 - Explore adaptive anomaly detection and integration with existing applications, as proposed in the research documentation.
 
 ## Contributors
