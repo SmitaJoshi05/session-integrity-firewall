@@ -21,7 +21,9 @@ x-db-env: &db-env
   DB_NAME: sif_db
 services:
   db:
-    image: postgres:17-alpine3.24
+    image: sif-postgres:local
+    build:
+      context: ./deploy/postgres
     environment:
       POSTGRES_DB: sif_db
       POSTGRES_USER: sif_bootstrap
