@@ -1,5 +1,6 @@
 const express = require('express')
 const path = require('node:path')
+const db = require('./db/connection')
 const { createDashboardRouter } = require('./routes/dashboard')
 const { getAppConfig } = require('./config')
 const { createAuthRouter } = require('./routes/auth')
@@ -13,6 +14,19 @@ function createApp() {
   app.use(express.json({ limit: '16kb' }))
   // Process liveness is deliberately separate from authenticated session validation.
   app.get('/live', (req, res) => res.set('Cache-Control', 'no-store').json({ status: 'ok' }))
+  // Readiness includes the database and required schema, without exposing internals.
+  app.get('/ready', async (req, res) => {
+    res.set('Cache-Control', 'no-store')
+    try {
+      await db.query('SELECT expires_at, ended_at, observed_ip_hash, observed_at FROM active_sessions LIMIT 0')
+      await db.query('SELECT event_id, severity FROM security_alerts LIMIT 0')
+      await db.query('SELECT role FROM users LIMIT 0')
+      await db.query('SELECT action FROM admin_actions LIMIT 0')
+      res.json({ status: 'ready' })
+    } catch {
+      res.status(503).json({ status: 'unavailable' })
+    }
+  })
   app.use((req,res,next)=>{
     res.set('X-Content-Type-Options','nosniff')
     res.set('Referrer-Policy','no-referrer')

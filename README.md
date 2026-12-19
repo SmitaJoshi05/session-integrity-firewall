@@ -6,6 +6,17 @@ Session Integrity Firewall is a cybersecurity research prototype that adds a sta
 
 The current implementation includes an Express backend, protected demonstration endpoint and a browser-based security console. It is an application-layer research prototype, not a standalone network firewall or production-ready authentication service.
 
+## Run locally with Docker
+
+With Docker Compose v2 and Node.js 24+ installed:
+
+```bash
+node scripts/setup-compose.js
+docker compose up -d --build --wait
+```
+
+Open **http://127.0.0.1:3000/dashboard/**. The stack creates a dedicated database, applies migrations, and runs the application with separate runtime credentials. The database is not exposed to the host. Follow the [deployment guide](docs/DEPLOYMENT.md) for operator provisioning, health checks, troubleshooting, security automation and safe shutdown. This is a local-only demonstration, not a production deployment.
+
 ## Problem statement
 
 A valid bearer token can be replayed after it is stolen, even without the original user's password. Signature and expiry checks alone do not establish whether the request originates from the same context as the login.
@@ -26,6 +37,7 @@ SIF explores an additional application-layer control for detecting contextual ch
 - **Session lifecycle:** JWT expiration is stored in the session row; a background task and manual command mark expired sessions without deleting history.
 - **Security console:** Same-origin monitoring UI with role-gated metrics, session lists, filtered security events, alert acknowledgement, authorized session termination and operator action history.
 - **Database layer:** Parameterized PostgreSQL queries, a bounded connection pool, and transactional, checksum-tracked SQL migrations.
+- **Deployment automation:** Local Docker Compose stack, separate migration/runtime database privileges, health probes and GitHub Actions test/security workflows.
 
 ### Risk and decision policy
 
@@ -343,6 +355,7 @@ Requests to registration and login use JSON bodies. Protected requests use the `
 | Method | Endpoint | Request | Current behavior |
 | --- | --- | --- | --- |
 | GET | `/live` | None | 200; process liveness only, not a database or authentication check. |
+| GET | `/ready` | None | 200 if required database schema is reachable; otherwise 503 with generic status. |
 | POST | `/auth/register` | `username`, `email`, `password` | 201 with created user; 400 for invalid inputs, 409 for duplicate details, 429 when throttled; generic 500 on other errors. |
 | POST | `/auth/login` | `email`, `password` | 200 with `token` and `sessionId`; 400 for malformed input, 401 for invalid credentials, 429 when throttled; generic 500 on other errors. |
 | GET | `/health` | Bearer token | 200 for allow, 401 for challenge, 403 for block, 503 for validation DB errors. Returns only risk score, level and decision in `sifData` on allow. |

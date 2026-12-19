@@ -40,6 +40,7 @@ test('live PostgreSQL HTTP: authentication, concurrent reuse, step-up, RBAC and 
       if(role) assert.equal(await setUserRole(email,role),true)
       return email
     }
+    assert.equal((await req('/ready')).status,200)
     const user=await register('ordinary'),analyst=await register('analyst','analyst'),admin=await register('admin','admin')
     async function login(email) {
       const response=await req('/auth/login',{method:'POST',body:{email,password}})

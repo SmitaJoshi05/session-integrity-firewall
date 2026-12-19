@@ -1,0 +1,104 @@
+name: CI and security
+on:
+  push:
+    branches: [main, portfolio-improvements]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: HTTP, PostgreSQL and secret checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-bookworm
+        env:
+          POSTGRES_DB: sif_test
+          POSTGRES_USER: sif_test
+          POSTGRES_PASSWORD: ephemeral-ci-database-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U sif_test -d sif_test"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      DB_HOST: 127.0.0.1
+      DB_PORT: ${{ job.services.postgres.ports[5432] }}
+      DB_USER: sif_test
+      DB_PASSWORD: ephemeral-ci-database-only
+      DB_NAME: sif_test
+      SIF_TEST_POSTGRES: "1"
+    steps:
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Syntax check
+        run: find src test public scripts deploy -name '*.js' -print0 | xargs -0 -n1 node --check
+      - run: npm test
+      - run: npm run scan:secrets
+      - name: Dependency security gate (high and critical)
+        run: npm audit --audit-level=high
+      - name: Browser integration with actual PostgreSQL
+        run: |
+          python -m venv /tmp/sif-browser
+          /tmp/sif-browser/bin/pip install playwright==1.62.0
+          /tmp/sif-browser/bin/python -m playwright install --with-deps chromium
+          /tmp/sif-browser/bin/python scripts/browser-smoke.py
+  container:
+    name: Container deployment and image security
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: "24"
+      - name: Generate ephemeral configuration and validate Compose
+        run: |
+          node scripts/setup-compose.js
+          docker compose config --quiet
+      - name: Build and start local deployment
+        run: docker compose up -d --build --wait --wait-timeout 180
+      - name: Runtime and database checks
+        run: |
+          docker compose exec -T app node -e "if(process.getuid()===0)process.exit(1)"
+          docker compose exec -T app node - < deploy/check-runtime.js
+          node scripts/deployment-smoke.js
+          docker compose run --rm --no-deps migrate
+      - name: Scan application image (Grype)
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: sif:local
+          fail-build: true
+          severity-cutoff: high
+          only-fixed: false
+          output-format: table
+      - name: Scan PostgreSQL image (Grype)
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: postgres:17-bookworm
+          fail-build: true
+          severity-cutoff: high
+          only-fixed: false
+          output-format: table
+      - name: Cleanup isolated deployment
+        if: always()
+        run: |
+          docker compose down -v --remove-orphans
+          rm -f .env

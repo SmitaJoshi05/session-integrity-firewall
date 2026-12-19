@@ -22,6 +22,7 @@ let outage = false, registrationFault = false, revokeOnTouch = false, server, ba
 // Query-level fake: tests real HTTP/middleware, not PostgreSQL SQL semantics.
 db.query = async (sql, params) => {
   if (outage) throw new Error('private database error')
+  if (sql.endsWith('LIMIT 0')) return { rows: [] }
   if (['BEGIN','COMMIT','ROLLBACK'].includes(sql)) return { rows: [] }
   if (sql.includes('INSERT INTO users')) {
     if (registrationFault) throw new Error('private database error')
@@ -196,6 +197,15 @@ test('enforcement denies unknown or contradictory decisions',()=>{
     enforce({sif},res,()=>assert.fail('Unexpected allow'))
     assert.equal(status,403)
   }
+})
+test('readiness checks the schema and fails closed during database outage', async () => {
+  assert.deepEqual((await request('/ready')).data, { status: 'ready' })
+  outage = true
+  try {
+    const result = await request('/ready')
+    assert.equal(result.status, 503)
+    assert.deepEqual(result.data, { status: 'unavailable' })
+  } finally { outage = false }
 })
 test('public liveness is independent of database connectivity', async () => {
   outage = true

@@ -1,0 +1,82 @@
+# Local portfolio deployment, not a public production service.
+x-app: &app
+  image: sif:local
+  build:
+    context: .
+  init: true
+  user: "1000:1000"
+  read_only: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=16m
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  pids_limit: 128
+  mem_limit: 512m
+  stop_grace_period: 40s
+  networks: [backend]
+x-db-env: &db-env
+  DB_HOST: db
+  DB_PORT: "5432"
+  DB_NAME: sif_db
+services:
+  db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_DB: sif_db
+      POSTGRES_USER: sif_bootstrap
+      POSTGRES_PASSWORD: ${SIF_BOOTSTRAP_PASSWORD:?Run node scripts/setup-compose.js}
+      SIF_MIGRATOR_PASSWORD: ${SIF_MIGRATOR_PASSWORD:?Run node scripts/setup-compose.js}
+      SIF_RUNTIME_PASSWORD: ${SIF_RUNTIME_PASSWORD:?Run node scripts/setup-compose.js}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./deploy/init-db.sh:/docker-entrypoint-initdb.d/10-sif.sh:ro
+    networks: [backend]
+    healthcheck:
+      # TCP check avoids reporting healthy during temporary socket-only initialization.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  migrate:
+    <<: *app
+    environment:
+      <<: *db-env
+      DB_USER: sif_migrator
+      DB_PASSWORD: ${SIF_MIGRATOR_PASSWORD:?Run node scripts/setup-compose.js}
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["node", "deploy/migrate.js"]
+    healthcheck:
+      disable: true
+    restart: "no"
+  app:
+    <<: *app
+    environment:
+      <<: *db-env
+      DB_USER: sif_app
+      DB_PASSWORD: ${SIF_RUNTIME_PASSWORD:?Run node scripts/setup-compose.js}
+      JWT_SECRET: ${SIF_JWT_SECRET:?Run node scripts/setup-compose.js}
+      JWT_EXPIRES_IN: 1h
+      TRUST_PROXY: ""
+      PORT: "3000"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${SIF_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/ready',{signal:AbortSignal.timeout(3000)}).then(r=>{if(!r.ok)process.exitCode=1}).catch(()=>{process.exitCode=1})"]
+      interval: 10s
+      timeout: 5s
+      start_period: 15s
+      retries: 5
+    restart: unless-stopped
+networks:
+  backend:
+volumes:
+  postgres_data:
