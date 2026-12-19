@@ -25,13 +25,13 @@ jobs:
           POSTGRES_USER: sif_test
           POSTGRES_PASSWORD: ephemeral-ci-database-only
         ports:
-          - 5432/tcp
+          - "5432:5432"
         options: >-
-          --health-cmd "pg_isready -U sif_test -d sif_test"
+          --health-cmd "pg_isready -h 127.0.0.1 -U sif_test -d sif_test"
           --health-interval 5s --health-timeout 3s --health-retries 20
     env:
       DB_HOST: 127.0.0.1
-      DB_PORT: ${{ job.services.postgres.ports[5432] }}
+      DB_PORT: "5432"
       DB_USER: sif_test
       DB_PASSWORD: ephemeral-ci-database-only
       DB_NAME: sif_test
