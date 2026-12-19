@@ -25,7 +25,7 @@ async function logEvent(req, res, next) {
     try {
       // Only authenticated context anomalies create alerts; anonymous invalid
       // tokens remain audit events, not an unbounded alert stream.
-      await recordEvent(db, { ...sif, alert: Boolean(sif.sessionId &&
+      await recordEvent(db, { ...sif, eventType: req.sifEventType || 'api_access', alert: Boolean(sif.sessionId &&
         (sif.decision === 'challenge' || sif.revoked)) })
     } catch (err) {
       console.error('[auditLogger] DB error:', err.code || err.name || 'Error')

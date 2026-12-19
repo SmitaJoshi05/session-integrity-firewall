@@ -1,4 +1,6 @@
 const express = require('express')
+const path = require('node:path')
+const { createDashboardRouter } = require('./routes/dashboard')
 const { getAppConfig } = require('./config')
 const { createAuthRouter } = require('./routes/auth')
 const { createProtectedRouter } = require('./routes/protected')
@@ -11,7 +13,16 @@ function createApp() {
   app.use(express.json({ limit: '16kb' }))
   // Process liveness is deliberately separate from authenticated session validation.
   app.get('/live', (req, res) => res.set('Cache-Control', 'no-store').json({ status: 'ok' }))
+  app.use((req,res,next)=>{
+    res.set('X-Content-Type-Options','nosniff')
+    res.set('Referrer-Policy','no-referrer')
+    res.set('X-Frame-Options','DENY')
+    res.set('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+    next()
+  })
   app.use('/auth', createAuthRouter())
+  app.use('/api/dashboard', createDashboardRouter())
+  app.use('/dashboard', express.static(path.join(__dirname,'../public'), {index:'index.html',dotfiles:'deny'}))
   app.use(createProtectedRouter())
   app.use((req, res) => res.status(404).json({ error: 'Route not found' }))
   app.use((err, req, res, next) => {

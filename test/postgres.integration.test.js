@@ -13,6 +13,7 @@ const { bindSession } = require('../src/modules/sessionBinder')
 const { validateSession } = require('../src/modules/sessionValidator')
 const { interceptRequest } = require('../src/modules/interceptor')
 const connection = require('../src/db/connection')
+const dashboard = require('../src/services/dashboard')
 
 test('PostgreSQL: fresh and legacy schemas migrate, retain history and expire sessions', {
   skip: process.env.SIF_TEST_POSTGRES !== '1'
@@ -38,7 +39,7 @@ test('PostgreSQL: fresh and legacy schemas migrate, retain history and expire se
             [user.id])).rows[0].session_id
           await client.query("INSERT INTO session_events(session_id,event_type,action_taken) VALUES ($1,'legacy','allow')", [legacyId])
         }
-        assert.equal((await runMigrations(db)).length, 5)
+        assert.equal((await runMigrations(db)).length, 6)
         assert.deepEqual(await runMigrations(db), [])
         if (legacy) {
           assert.equal((await client.query('SELECT status FROM active_sessions WHERE session_id = $1', [legacyId])).rows[0].status, 'terminated')
@@ -82,6 +83,21 @@ test('PostgreSQL: fresh and legacy schemas migrate, retain history and expire se
           assert.equal(alerts.rows.length,1)
           assert.equal(alerts.rows[0].severity,'critical')
           assert.equal(alerts.rows[0].metadata.revoked,true)
+          // Validate real dashboard SQL, role provisioning and auditable mutations.
+          assert.ok(await dashboard.setUserRole('new@example.test','admin',db))
+          assert.equal((await dashboard.getOperator(user.id,db)).role,'admin')
+          const operatorToken=issueToken({userId:user.id})
+          const operatorSession=await bindSession(user.id,operatorToken,request('198.51.100.1'),db)
+          const actor={userId:user.id,sessionId:operatorSession}
+          assert.equal((await dashboard.summary(db)).open_alerts,1)
+          assert.ok((await dashboard.listSessions({status:'active',limit:25,offset:0},db)).items.length>=2)
+          assert.ok((await dashboard.listEvents({risk:'critical',action:'block',limit:25,offset:0},db)).items.length>=1)
+          const list=await dashboard.listAlerts({status:'open',limit:25,offset:0},db)
+          assert.equal(list.items.length,1)
+          assert.equal(await dashboard.acknowledgeAlert(actor,list.items[0].alert_id,db),'ok')
+          assert.equal(await dashboard.terminateSession(actor,live,db),'ok')
+          assert.equal((await dashboard.listActions({limit:25,offset:0},db)).items.length,3)
+
         } finally {
           connection.connect = oldConnect
           if (oldSecret === undefined) delete process.env.JWT_SECRET

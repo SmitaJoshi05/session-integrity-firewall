@@ -4,7 +4,7 @@
 
 Session Integrity Firewall is a cybersecurity research prototype that adds a stateful session-validation layer to JWT-based authentication. It binds an issued token to request-context hashes at login, validates that context on subsequent protected requests, assigns a configurable, explainable risk score, and records the resulting access decision in PostgreSQL.
 
-The current implementation is a Node.js backend with a protected demonstration endpoint, not a standalone network firewall or production-ready authentication service.
+The current implementation includes an Express backend, protected demonstration endpoint and a browser-based security console. It is an application-layer research prototype, not a standalone network firewall or production-ready authentication service.
 
 ## Problem statement
 
@@ -24,6 +24,7 @@ SIF explores an additional application-layer control for detecting contextual ch
 - **Session revocation:** Authenticated logout terminates only the matching token/user session.
 - **Authentication throttling:** Process-local registration and login request limits.
 - **Session lifecycle:** JWT expiration is stored in the session row; a background task and manual command mark expired sessions without deleting history.
+- **Security console:** Same-origin monitoring UI with role-gated metrics, session lists, filtered security events, alert acknowledgement, authorized session termination and operator action history.
 - **Database layer:** Parameterized PostgreSQL queries, a bounded connection pool, and transactional, checksum-tracked SQL migrations.
 
 ### Risk and decision policy
@@ -96,7 +97,8 @@ The auth router verifies the bearer token on logout and terminates the matching 
 | `active_sessions` | User-linked UUID sessions, unique token hash, context hashes, timestamps (including expiry and end), latest observed IP hash/time, status. |
 | `schema_migrations` | Applied migration filenames, checksums and timestamps. |
 | `session_events` | Session/user references, risk scores, decisions, hashed context, signal/decision metadata and timestamps. |
-| `security_alerts` | Linked contextual challenge/revocation events, severity, workflow status and timestamps. |
+| `security_alerts` | Linked contextual challenge/revocation events, severity, workflow status and acknowledgement attribution. |
+| `admin_actions` | Operator and local CLI audit records for role changes, session termination and alert acknowledgement. |
 
 ## Technology stack
 
@@ -108,6 +110,7 @@ The auth router verifies the bearer token on logout and terminates the matching 
 | Authentication | `jsonwebtoken`, `bcryptjs` |
 | Context hashing | Node.js built-in `crypto` (SHA-256) |
 | Configuration | `dotenv` |
+| Security console | Native HTML, CSS and JavaScript, served by Express |
 | Development | `nodemon`, npm |
 | Manual API testing | Postman |
 
@@ -130,8 +133,13 @@ session-integrity-firewall/
 ├── postman/
 │   └── globals/
 │       └── workspace.globals.yaml
+├── public/
+│   ├── index.html
+│   ├── styles.css
+│   └── app.js
 ├── test/
 │   ├── architecture.test.js
+│   ├── dashboard.test.js
 │   ├── postgres.integration.test.js
 │   ├── risk.test.js
 │   └── security.test.js
@@ -145,13 +153,15 @@ session-integrity-firewall/
 │   │   ├── expireSessions.js
 │   │   ├── init.sql
 │   │   ├── migrate.js
+│   │   ├── setRole.js
 │   │   ├── transaction.js
 │   │   └── migrations/
 │   │       ├── 001_create_users.sql
 │   │       ├── 002_create_active_sessions.sql
 │   │       ├── 003_create_session_events.sql
 │   │       ├── 004_session_lifecycle.sql
-│   │       └── 005_risk_observations_alerts.sql
+│   │       ├── 005_risk_observations_alerts.sql
+│   │       └── 006_dashboard_access.sql
 │   ├── modules/
 │   │   ├── auditLogger.js
 │   │   ├── decisionEngine.js
@@ -163,8 +173,10 @@ session-integrity-firewall/
 │   │   └── sifPipeline.js
 │   ├── routes/
 │   │   ├── auth.js
+│   │   ├── dashboard.js
 │   │   └── protected.js
 │   ├── services/
+│   │   ├── dashboard.js
 │   │   ├── reauthentication.js
 │   │   └── sessionLifecycle.js
 │   └── utils/
@@ -268,7 +280,7 @@ npm run migrate
 
 The migration runner uses one PostgreSQL connection and transaction, takes a transaction-scoped advisory lock, and records each applied filename and SHA-256 checksum in `schema_migrations`. Subsequent runs skip recorded files and reject missing or modified recorded migrations. Do not run `src/db/init.sql`; it is retained as historical reference.
 
-**Upgrade note:** The first tracked migration run can replay the original table/index creation scripts. Migration 004 adds lifecycle fields, widens the original `users` column limits, and terminates existing active sessions because their original JWT expiration is not recoverable from stored hashes. Users must log in again when migration 004 is newly applied. Migration 005 adds latest observation fields and an alert table without invalidating sessions. Session and audit history is preserved. Stop the older application, back up the database, run the migration, then start the new server. This supports the original project schemas; arbitrary custom schemas are not guaranteed compatible. Do not edit a migration once recorded.
+**Upgrade note:** The first tracked migration run can replay the original table/index creation scripts. Migration 004 adds lifecycle fields, widens the original `users` column limits, and terminates existing active sessions because their original JWT expiration is not recoverable from stored hashes. Users must log in again when migration 004 is newly applied. Migration 005 adds latest observation fields and an alert table without invalidating sessions. Migration 006 adds role defaults, acknowledgement attribution and operator action audit history; existing users default to unprivileged `user`. Session and audit history is preserved. Stop the older application, back up the database, run the migration, then start the new server. This supports the original project schemas; arbitrary custom schemas are not guaranteed compatible. Do not edit a migration once recorded.
 
 ### 5. Start the application
 
@@ -285,6 +297,44 @@ npm start
 ```
 
 Default local URL: `http://localhost:3000`. The server checks the lifecycle schema at startup; migrations must be run separately. It marks expired active sessions on startup and periodically thereafter. To run the same maintenance operation manually, use `npm run sessions:expire`. Expiry enforcement does not depend on the cleanup interval. Use a local test environment; responses expose only a sanitized risk summary.
+
+## Security console
+
+After applying migrations and starting the server, open **http://localhost:3000/dashboard/**.
+
+1. Register a local account via `POST /auth/register` using the API example below.
+2. On the trusted server, provision an existing account using the local database CLI:
+   ```bash
+   npm run user:role -- demo@example.test analyst
+   # Or, for an account authorized to terminate sessions:
+   npm run user:role -- demo@example.test admin
+   ```
+3. Sign in at the console with that account and its password. No default admin credentials are included.
+
+| Role | Read monitoring data / operator activity | Acknowledge alerts | Terminate another session |
+| --- | --- | --- | --- |
+| user (default) | No | No | No |
+| analyst | Yes | Yes | No |
+| admin | Yes | Yes | Yes |
+
+Public registration cannot assign a role; only operators with trusted database access can execute the role CLI. Roles are queried from the database for each console API request instead of trusted from client-side state or JWT claims. Mutations recheck the actor's active session and role inside a transaction and record an action in `admin_actions`. A dashboard admin must use sign out to revoke their own token. The UI keeps the bearer token in memory; reload requires sign-in again. It makes same-origin requests and uses no external frontend dependencies.
+
+### Dashboard API
+
+All endpoints below are under `/api/dashboard` and require a valid session through the SIF pipeline plus the indicated role.
+
+| Endpoint | Role | Purpose |
+| --- | --- | --- |
+| GET /me | analyst/admin | Current operator identity and role |
+| GET /summary | analyst/admin | Active sessions, open alerts, last 24h protected decision totals and 7 calendar-day trend |
+| GET /sessions?status=active | analyst/admin | Session list, no tokens or context hashes |
+| GET /events?risk=high&action=challenge | analyst/admin | Filtered security decisions and structured signal explanations |
+| GET /alerts?status=open | analyst/admin | Alert queue and acknowledgement state |
+| GET /actions | analyst/admin | Role and operator action audit history |
+| POST /sessions/:id/terminate | admin | Atomically terminate another active session |
+| POST /alerts/:id/acknowledge | analyst/admin | Atomically acknowledge an open alert |
+
+List endpoints paginate by `offset` (25 records per page, bounded at 10000). The overview counts only protected `api_access` decisions, not the dashboard's own refresh requests. Event browsing includes reauthentication and dashboard role denials. Charts use the database calendar and stored event timestamps. Refresh is manual; alerts are persisted, not externally delivered.
 
 ## API reference
 
@@ -366,11 +416,11 @@ The current implementation demonstrates the core middleware workflow. It is not 
 - **Context reuse detection:** Rapid cross-IP reuse is a heuristic, not proof of simultaneous access or identity. Legitimate changes can trigger revocation; matching IP/header replays may pass. No cryptographic proof-of-possession or calibrated detection accuracy measurement is implemented.
 - **Context reliability:** IP and header values can change legitimately or be imitated. Forwarded addresses are ignored unless a deployment-specific proxy allowlist is configured. The composite context hash is not a cryptographic device identity.
 - **Session lifecycle:** No refresh-token flow or history retention/deletion policy is implemented. Expiration marks rows without deleting them. Already-authorized in-flight operations are not cancelled by logout. Database connectivity uses local settings; production TLS and least-privilege deployment are still needed.
-- **Operational controls:** There is no MFA, IP ban mechanism, geolocation rule, alert notification delivery, HTTPS listener, or tamper-evident audit storage. Alerts are stored in PostgreSQL; a dashboard and acknowledgement API are future work. IP-only throttling is process-local and can be evaded by distributed clients; account-aware and shared throttling should be added for production. Duplicate registration returns a generic conflict but can still reveal account existence via its status. Audit insert failures are logged but do not stop enforcement.
+- **Operational controls:** There is no MFA, IP ban mechanism, geolocation rule, alert notification delivery, HTTPS listener, or tamper-evident audit storage. Alerts are stored in PostgreSQL and can be acknowledged from the role-gated dashboard; external notification delivery remains future work. IP-only throttling is process-local and can be evaded by distributed clients; account-aware and shared throttling should be added for production. Duplicate registration returns a generic conflict but can still reveal account existence via its status. Audit insert failures are logged but do not stop enforcement.
 
 ## Future improvements
 
-- Expand middleware coverage and add the authorized security dashboard.
+- Expand middleware coverage and run full browser and live PostgreSQL integration tests.
 - Evaluate heuristic false positives and define a session/event retention policy.
 - Extend authentication controls with shared/account-aware throttling, and review password reset and policy migration.
 - Consider MFA or cryptographic token binding, alert notification delivery and policy calibration.
