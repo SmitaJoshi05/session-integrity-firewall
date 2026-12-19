@@ -1,0 +1,493 @@
+{
+  "info": {
+    "name": "Session Integrity Firewall — local security demo",
+    "description": "Run all requests sequentially only on a disposable local SIF instance using default risk weights. Generates a unique synthetic account and keeps generated credentials and bearer tokens in local run variables. Creates test records; does not delete them. Never export a run containing tokens or real credentials.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:3000",
+      "type": "string"
+    }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "const url = pm.variables.replaceIn(pm.request.url.toString());",
+          "if (!/^http:\\/\\/(?:127\\.0\\.0\\.1|localhost):[0-9]+\\//.test(url)) { pm.execution.skipRequest(); throw new Error(\"Local demo only\"); }"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "01 · Process liveness",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "User-Agent",
+            "value": "SIF-Postman"
+          },
+          {
+            "key": "Accept-Language",
+            "value": "en-US"
+          }
+        ],
+        "url": "{{baseUrl}}/live"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ],
+      "response": []
+    },
+    {
+      "name": "02 · Database readiness",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "User-Agent",
+            "value": "SIF-Postman"
+          },
+          {
+            "key": "Accept-Language",
+            "value": "en-US"
+          }
+        ],
+        "url": "{{baseUrl}}/ready"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ],
+      "response": []
+    },
+    {
+      "name": "03 · Register synthetic account",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "User-Agent",
+            "value": "SIF-Postman"
+          },
+          {
+            "key": "Accept-Language",
+            "value": "en-US"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/auth/register",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"username\": \"{{demoUsername}}\",\n  \"email\": \"{{demoEmail}}\",\n  \"password\": \"{{demoPassword}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const id = pm.variables.replaceIn(\"{{$guid}}\");",
+              "pm.variables.set(\"demoUsername\", \"demo-\" + id);",
+              "pm.variables.set(\"demoEmail\", \"demo-\" + id + \"@example.test\");",
+              "pm.variables.set(\"demoPassword\", pm.variables.replaceIn(\"{{$guid}}\") + \"-local-demo\");"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));"
+            ]
+          }
+        }
+      ],
+      "response": []
+    },
+    {
+      "name": "04 · Login and retain token locally",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "User-Agent",
+            "value": "SIF-Postman"
+          },
+          {
+            "key": "Accept-Language",
+            "value": "en-US"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/auth/login",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"{{demoEmail}}\",\n  \"password\": \"{{demoPassword}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"Bearer issued\", () => pm.expect(pm.response.json().token).to.be.a(\"string\"));",
+              "if (pm.response.code === 200) pm.variables.set(\"oldToken\", pm.response.json().token);"
+            ]
+          }
+        }
+      ],
+      "response": []
+    },
+    {
+      "name": "05 · Unchanged context allowed",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "User-Agent",
+            "value": "SIF-Postman"
+          },
+          {
+            "key": "Accept-Language",
+            "value": "en-US"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{oldToken}}"
+          }
+        ],
+        "url": "{{baseUrl}}/health"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"No contextual risk\", () => { pm.expect(pm.response.json().sifData.decision).to.eql(\"allow\"); pm.expect(pm.response.json().sifData.riskScore).to.eql(0); });"
+            ]
+          }
+        }
+      ],
+      "response": []
+    },
+    {
+      "name": "06 · Ordinary user cannot access dashboard",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "User-Agent",
+            "value": "SIF-Postman"
+          },
+          {
+            "key": "Accept-Language",
+            "value": "en-US"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{oldToken}}"
+          }
+        ],
+        "url": "{{baseUrl}}/api/dashboard/summary"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 403\", () => pm.response.to.have.status(403));"
+            ]
+          }
+        }
+      ],
+      "response": []
+    },
+    {
+      "name": "07 · Changed User-Agent challenged",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "User-Agent",
+            "value": "SIF-Postman-Changed"
+          },
+          {
+            "key": "Accept-Language",
+            "value": "en-US"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{oldToken}}"
+          }
+        ],
+        "url": "{{baseUrl}}/health"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 401\", () => pm.response.to.have.status(401));"
+            ]
+          }
+        }
+      ],
+      "response": []
+    },
+    {
+      "name": "08 · Password verification rotates token",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "User-Agent",
+            "value": "SIF-Postman-Changed"
+          },
+          {
+            "key": "Accept-Language",
+            "value": "en-US"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{oldToken}}"
+          }
+        ],
+        "url": "{{baseUrl}}/auth/reauthenticate",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"password\": \"{{demoPassword}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"Fresh token\", () => pm.expect(pm.response.json().token).not.to.eql(pm.variables.get(\"oldToken\")));",
+              "if (pm.response.code === 200) pm.variables.set(\"replacement\", pm.response.json().token);"
+            ]
+          }
+        }
+      ],
+      "response": []
+    },
+    {
+      "name": "09 · Old token denied",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "User-Agent",
+            "value": "SIF-Postman"
+          },
+          {
+            "key": "Accept-Language",
+            "value": "en-US"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{oldToken}}"
+          }
+        ],
+        "url": "{{baseUrl}}/health"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 403\", () => pm.response.to.have.status(403));"
+            ]
+          }
+        }
+      ],
+      "response": []
+    },
+    {
+      "name": "10 · Replacement context allowed",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "User-Agent",
+            "value": "SIF-Postman-Changed"
+          },
+          {
+            "key": "Accept-Language",
+            "value": "en-US"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{replacement}}"
+          }
+        ],
+        "url": "{{baseUrl}}/health"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ],
+      "response": []
+    },
+    {
+      "name": "11 · Logout revokes replacement",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "User-Agent",
+            "value": "SIF-Postman-Changed"
+          },
+          {
+            "key": "Accept-Language",
+            "value": "en-US"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{replacement}}"
+          }
+        ],
+        "url": "{{baseUrl}}/auth/logout"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ],
+      "response": []
+    },
+    {
+      "name": "12 · Revoked token denied",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "User-Agent",
+            "value": "SIF-Postman-Changed"
+          },
+          {
+            "key": "Accept-Language",
+            "value": "en-US"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{replacement}}"
+          }
+        ],
+        "url": "{{baseUrl}}/health"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 403\", () => pm.response.to.have.status(403));"
+            ]
+          }
+        }
+      ],
+      "response": []
+    },
+    {
+      "name": "13 · Missing bearer denied",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "User-Agent",
+            "value": "SIF-Postman"
+          },
+          {
+            "key": "Accept-Language",
+            "value": "en-US"
+          }
+        ],
+        "url": "{{baseUrl}}/health"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 403\", () => pm.response.to.have.status(403));"
+            ]
+          }
+        }
+      ],
+      "response": []
+    }
+  ]
+}

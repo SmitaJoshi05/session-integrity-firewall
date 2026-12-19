@@ -17,9 +17,10 @@ async function main() {
     await once(server, 'listening')
     const url = 'http://127.0.0.1:' + server.address().port
     const password = randomBytes(24).toString('hex')
-    async function req(path, body, token, ua='Fixture') {
-      const r = await fetch(url+path, {method:body?'POST':'GET', headers:{
+    async function req(path, body, token, ua='Fixture', ip, method) {
+      const r = await fetch(url+path, {method:method || (body?'POST':'GET'), headers:{
         'Content-Type':'application/json','User-Agent':ua,'Accept-Language':'en-US',
+        ...(ip?{'X-Forwarded-For':ip}:{}),
         ...(token?{Authorization:'Bearer '+token}:{})}, body:body?JSON.stringify(body):undefined})
       return {status:r.status,data:await r.json()}
     }
@@ -32,6 +33,22 @@ async function main() {
     if (login.status!==200) throw new Error('Fixture login failed')
     if ((await req('/health',null,login.data.token)).status!==200) throw new Error('Fixture protected request failed')
     if ((await req('/health',null,login.data.token,'Changed-Fixture')).status!==401) throw new Error('Fixture challenge failed')
+    if (process.argv.includes('--portfolio')) {
+      // Actual synthetic HTTP traffic; no direct insertion of event/metric data.
+      for (const username of ['demo-analyst','demo-client','demo-remote']) {
+        const email=username+'@example.test'
+        if ((await req('/auth/register',{username,email,password})).status!==201) throw new Error('Portfolio registration failed')
+        if (username==='demo-analyst') await setUserRole(email,'analyst')
+        const session=await req('/auth/login',{email,password})
+        if (session.status!==200) throw new Error('Portfolio login failed')
+        for (let i=0;i<3;i++) {
+          if ((await req('/health',null,session.data.token)).status!==200) throw new Error('Portfolio allowed request failed')
+        }
+        if (username==='demo-client' && (await req('/health',null,session.data.token,'Changed-Fixture')).status!==401) throw new Error('Portfolio challenge failed')
+        // The fixture alone trusts its loopback proxy, so this is a controlled context change.
+        if (username==='demo-remote' && (await req('/health',null,session.data.token,'Fixture','192.0.2.20')).status!==403) throw new Error('Portfolio block failed')
+      }
+    }
     console.log(JSON.stringify({url,email:'admin@example.test',password}))
     process.stdin.resume()
     await once(process.stdin,'end')
