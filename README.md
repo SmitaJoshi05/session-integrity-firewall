@@ -139,6 +139,6 @@ Contextual risk is heuristic, not proof of identity: identical IP/header replay 
 
 ## Contributors
 
-Original project team: Smita Joshi, Aryaman Chaudhary and Upanshu Pandey (as listed in the [project presentation](Documentation/Review%201/SIF.pptx)). The original research materials are retained in [Documentation](Documentation/).
+Project team: Smita Joshi, Aryaman Chaudhary and Upanshu Pandey.
 
 The package metadata declares ISC; see the [release review](docs/RELEASE_REVIEW.md) for license status.
