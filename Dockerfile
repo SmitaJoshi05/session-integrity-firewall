@@ -1,10 +1,10 @@
 # Versioned LTS base; rebuild regularly to consume security updates.
-FROM node:24-alpine3.24 AS dependencies
+FROM node:26-alpine3.24 AS dependencies
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
 
-FROM node:24-alpine3.24 AS runtime
+FROM node:26-alpine3.24 AS runtime
 # All project dependencies are already installed. Update OS packages and
 # remove global package managers (including npm's bundled tar library).
 RUN apk upgrade --no-cache && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn*
